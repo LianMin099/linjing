@@ -1,0 +1,12 @@
+**
+!Dockerfile
+!demo_web.py
+!run_pilot.py
+!linjing_db.py
+!import_places.py
+!collection_jobs.py
+!live_map.py
+!map_config.py
+!ui_assets.py
+!samples/
+!samples/pilot_osm.json
