@@ -30,6 +30,12 @@ def validate_config(config):
 
 
 def load_config(path=CONFIG_PATH):
+    # Server deployment may inject credentials without copying a local file.
+    if path == CONFIG_PATH:
+        fields = {'js_key': 'LJ_AMAP_JS_KEY', 'security_code': 'LJ_AMAP_SECURITY_CODE',
+                  'web_key': 'LJ_AMAP_WEB_KEY'}
+        if any(os.environ.get(key) for key in fields.values()):
+            return validate_config({name: os.environ.get(key, '') for name, key in fields.items()})
     if not path.exists():
         return None
     try:

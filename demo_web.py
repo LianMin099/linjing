@@ -7,6 +7,9 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 import json
 import math
+import os
+import re
+import time
 import secrets
 from socketserver import TCPServer
 import sqlite3
@@ -345,7 +348,7 @@ def pilot_page(db, token, radius, notice, is_admin, filters, map_config=None):
         admin_panel = (f'<p>当前身份：访客。可以提交纠错，审核需要管理员登录。</p>'
                        f'<form method="post" action="/login">{hidden}'
                        '<label>本次管理员口令 <input name="code" type="password" maxlength="64" required></label> '
-                       '<button>管理员登录</button></form><small>口令显示在本机启动窗口。</small>')
+                       '<button>管理员登录</button></form><small>本机模式查看启动窗口，线上模式由管理员提供口令。</small>')
     verification_panel = ''
     priority_panel = ''
     if is_admin:
@@ -426,17 +429,26 @@ class DemoHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def is_admin(self):
-        if not self.server.pilot or self.server.admin_session is None:
-            return False
+    def admin_session_id(self):
+        if not self.server.pilot:
+            return None
         cookies = SimpleCookie()
         try:
             cookies.load(self.headers.get('Cookie', ''))
         except CookieError:
-            return False
+            return None
         session = cookies.get(ADMIN_COOKIE)
-        return session is not None and secrets.compare_digest(
-            session.value.encode('utf-8'), self.server.admin_session.encode('ascii'))
+        if session is not None and self.server.admin_sessions.get(session.value, 0) > time.monotonic():
+            return session.value
+        return None
+
+    def is_admin(self):
+        return self.admin_session_id() is not None
+
+    def session_cookie(self, value, clear=False):
+        suffix = '; Secure' if self.server.public_mode else ''
+        age = '; Max-Age=0' if clear else '; Max-Age=28800'
+        return f'{ADMIN_COOKIE}={value}; Path=/; HttpOnly; SameSite=Strict{age}{suffix}'
 
     def send_page(self, radius=1000, searched=False, notice='', status=200, filters=None):
         content = (pilot_page(self.server.db, self.server.token, radius, notice, self.is_admin(), filters or pilot_filters({}), self.server.map_config) if self.server.pilot
@@ -451,7 +463,10 @@ class DemoHandler(BaseHTTPRequestHandler):
 
     def valid_host(self):
         port = self.server.server_port
-        return self.headers.get('Host', '').lower() in ('127.0.0.1:{}'.format(port), 'localhost:{}'.format(port))
+        accepted = {'127.0.0.1:{}'.format(port), 'localhost:{}'.format(port)}
+        accepted.update(self.server.public_hosts)
+        values = self.headers.get_all('Host', [])
+        return len(values) == 1 and values[0].lower() in accepted
 
     def do_GET(self):
         path = urlsplit(self.path).path
@@ -485,6 +500,12 @@ class DemoHandler(BaseHTTPRequestHandler):
         if not self.valid_host() or self.path not in paths:
             self.send_error(404)
             return
+        if self.server.public_mode:
+            # Public mode is operated behind an HTTPS reverse proxy.
+            allowed_origin = 'https://' + self.headers['Host'].lower()
+            if self.headers.get('Origin', '').lower() != allowed_origin:
+                self.send_error(403)
+                return
         if self.path in ('/import', '/verify', '/candidate', '/retry') and not self.is_admin():
             self.send_error(403)
             return
@@ -550,15 +571,22 @@ class DemoHandler(BaseHTTPRequestHandler):
             if self.path == '/login':
                 code = fields.get('code', [''])[0].strip()
                 if not secrets.compare_digest(code.encode('utf-8'), self.server.admin_code.encode('ascii')):
-                    self.send_page(radius, notice='口令不正确，请查看启动窗口。', status=403, filters=filters)
+                    self.send_page(radius, notice='口令不正确，请核对管理员提供的口令。', status=403, filters=filters)
                     return
-                self.server.admin_session = secrets.token_urlsafe(32)
-                cookie = f'{ADMIN_COOKIE}={self.server.admin_session}; Path=/; HttpOnly; SameSite=Strict'
+                now = time.monotonic()
+                self.server.admin_sessions = {k: v for k, v in self.server.admin_sessions.items() if v > now}
+                previous = self.admin_session_id()
+                if previous:
+                    self.server.admin_sessions.pop(previous, None)
+                session_id = secrets.token_urlsafe(32)
+                self.server.admin_sessions[session_id] = now + 28800
+                cookie = self.session_cookie(session_id)
                 notice = 'signed-in'
             elif self.path == '/logout':
-                if self.is_admin():
-                    self.server.admin_session = None
-                cookie = f'{ADMIN_COOKIE}=; Max-Age=0; Path=/; HttpOnly; SameSite=Strict'
+                previous = self.admin_session_id()
+                if previous:
+                    self.server.admin_sessions.pop(previous, None)
+                cookie = self.session_cookie('', clear=True)
                 notice = 'signed-out'
             elif self.path == '/correction':
                 address = fields.get('address', [''])[0]
@@ -600,7 +628,23 @@ class DemoHandler(BaseHTTPRequestHandler):
         self.end_headers()
 
 
+def deployment_settings():
+    # Keep the service on loopback. Only an HTTPS reverse proxy should expose it.
+    hosts = {host.strip().lower() for host in os.environ.get('LJ_PUBLIC_HOSTS', '').split(',') if host.strip()}
+    if any(not re.fullmatch(r'[a-z0-9.-]+(?::[0-9]{1,5})?', host) for host in hosts):
+        raise ValueError('LJ_PUBLIC_HOSTS must contain exact host names, separated by commas')
+    code = os.environ.get('LJ_ADMIN_CODE', '')
+    if hosts and (len(code) < 16 or not code.isascii() or not code.isprintable() or code != code.strip()):
+        raise ValueError('Public mode requires a private printable ASCII administrator code of at least 16 characters')
+    if code and (not code.isascii() or not code.isprintable() or code != code.strip() or len(code) > 64):
+        raise ValueError('Invalid administrator code configuration')
+    return hosts, code
+
+
 def start_server(pilot_db=None, open_browser=False, port=0, collection_file=None, interval_minutes=None):
+    public_hosts, configured_code = deployment_settings()
+    if public_hosts and pilot_db is None:
+        raise ValueError('Public mode is available only for the pilot database')
     if pilot_db is None:
         db = connect(':memory:')
     else:
@@ -617,6 +661,8 @@ def start_server(pilot_db=None, open_browser=False, port=0, collection_file=None
             if existing is None:
                 create_file_job(db, path, interval_minutes)
     with closing(db), LocalDemoServer(('127.0.0.1', port), DemoHandler) as server:
+        server.public_hosts = public_hosts
+        server.public_mode = bool(public_hosts)
         server.pilot = pilot_db is not None
         server.map_config = None
         if server.pilot:
@@ -628,12 +674,15 @@ def start_server(pilot_db=None, open_browser=False, port=0, collection_file=None
             seed_demo(db)
         server.db = db
         server.token = secrets.token_urlsafe(24)
-        server.admin_session = None
+        server.admin_sessions = {}
         url = 'http://127.0.0.1:{}'.format(server.server_port)
         print('邻境本机演示：' + url, flush=True)
         if server.pilot:
-            server.admin_code = secrets.token_urlsafe(12)
-            print('本次管理员口令：' + server.admin_code, flush=True)
+            server.admin_code = configured_code or secrets.token_urlsafe(12)
+            if configured_code:
+                print('管理员口令已由环境配置提供。', flush=True)
+            else:
+                print('本次管理员口令：' + server.admin_code, flush=True)
         if open_browser:
             webbrowser.open(url)
         try:

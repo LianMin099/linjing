@@ -1,6 +1,7 @@
 **
 !Dockerfile
 !demo_web.py
+!demo_workflow.py
 !run_pilot.py
 !linjing_db.py
 !import_places.py
