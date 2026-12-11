@@ -80,5 +80,30 @@ def main():
             print('通过：旧库升级、扩展字段候选审核及页面展示、未知值保护、重复采集去重。数据为构造测试值。')
 
 
+def verify_reviewed_expansion():
+    from run_pilot import seed_reviewed_expansion
+    from linjing_db import latest_verifications
+    root=Path(__file__).parent
+    with closing(connect(':memory:')) as db:
+        ensure_tables(db)
+        seed=json.loads((root/'samples/pilot_osm.json').read_text(encoding='utf-8'))
+        import_dataset(db,*validate_dataset(seed),seed_only=True)
+        assert seed_reviewed_expansion(db,root)==21
+        assert dict(db.execute('SELECT kind,COUNT(*) FROM places GROUP BY kind').fetchall()) == {'community':27,'bank':2,'atm':1}
+        assert db.execute("SELECT COUNT(*) FROM places WHERE version!=1").fetchone()[0]==0
+        assert len(latest_verifications(db))==21
+        assert db.execute('SELECT COUNT(*) FROM corrections').fetchone()[0]==0
+        assert db.execute('SELECT COUNT(*) FROM facility_feedback').fetchone()[0]==0
+        assert db.execute('SELECT COUNT(*) FROM collection_candidates').fetchone()[0]==0
+        chosen=db.execute("SELECT id FROM places WHERE name='颐安·都会中央1期'").fetchone()[0]
+        html=pilot_page(db,'test-only',3000,'',False,pilot_filters({'community':[str(chosen)]}))
+        assert '27 个小区' in html and '资料来源已核对' in html and 'OSM区域代表点' in html
+        with db: db.execute('UPDATE places SET version=2 WHERE id=?',(chosen,))
+        assert seed_reviewed_expansion(db,root)==0 and chosen not in latest_verifications(db)
+        assert db.execute('SELECT COUNT(*) FROM place_verifications').fetchone()[0]==21
+        print('通过：21 条已有公开资料佐证的 OSM 小区扩充，30 条干净库存，启动重入不覆盖或重复核验。')
+
+
 if __name__ == '__main__':
     main()
+    verify_reviewed_expansion()

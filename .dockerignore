@@ -12,3 +12,6 @@
 !ui_assets.py
 !samples/
 !samples/pilot_osm.json
+
+!samples/finals_reviewed_osm.json
+!samples/finals_review_evidence.json
