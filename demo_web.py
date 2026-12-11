@@ -1,5 +1,6 @@
 """本机网页演示。所有地点、审核和数据库都只用于教学。"""
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from html import escape
 from http.cookies import CookieError, SimpleCookie
@@ -21,7 +22,8 @@ from live_map import map_widget, proxy_response
 from ui_assets import PILOT_CSS, CITY_ART, icon
 from demo_workflow import seed_demo
 from collection_jobs import (create_file_job, create_upload_job, ensure_tables,
-                             review_candidate, run_due_jobs, run_job)
+                             review_candidate, run_due_jobs, run_job, enqueue_osm,
+                             recover_osm, claim_osm, finish_osm)
 from linjing_db import (connect, ensure_verification_table, ensure_query_interest_table,
                         latest_verifications, nearby_banks, nearby_communities, priority_queue,
                         record_query_interest, record_verification, review_correction,
@@ -39,7 +41,7 @@ NOTICES = {'submitted': '建议已提交。审核通过前，查询仍显示原�
            'pilot-only': '管理员登录在真实地点查询页，请运行「打开真实地点查询.cmd」。'}
 ADMIN_COOKIE = 'linjing_admin'
 PLACE_TYPES = {'all': '银行和 ATM', 'bank': '仅银行网点', 'atm': '仅 ATM'}
-FORM_PATHS = ('/correction', '/review', '/login', '/logout', '/import', '/verify', '/candidate', '/retry')
+FORM_PATHS = ('/correction', '/review', '/login', '/logout', '/import', '/verify', '/candidate', '/retry', '/collect-osm')
 MAX_IMPORT_BYTES = 65536
 
 
@@ -267,12 +269,12 @@ def collection_panel(db, hidden):
     state = {'pending': '待采集', 'running': '执行中', 'success': '成功', 'failed': '失败'}
     job_rows = ''.join(
         '<li><strong>任务 {} · {}</strong> · {} · 开始 {} · 结束 {} · 新候选 {}{}{}</li>'.format(
-            job['id'], '本机文件' if job['source_type'] == 'local_json' else '手动上传',
+            job['id'], 'OSM 外部采集' if job['provider']=='osm' else '本机文件' if job['source_type'] == 'local_json' else '手动上传',
             state[job['status']], escape(job['started_at'] or '未开始'),
             escape(job['finished_at'] or '未结束'), job['candidate_count'],
             ' · 原因：' + escape(job['error']) if job['error'] else '',
             (f'<form method="post" action="/retry">{hidden}<input type="hidden" name="job_id" value="{job["id"]}"><button>重试</button></form>'
-             if job['status'] == 'failed' and job['source_type'] == 'local_json' else ''))
+             if job['status'] == 'failed' and (job['source_type'] == 'local_json' or job['provider']=='osm') else ''))
         for job in jobs)
     candidate_rows = []
     for candidate in candidates:
@@ -289,7 +291,11 @@ def collection_panel(db, hidden):
             '<button name="decision" value="accept">确认入库或更新</button>'
             '<button name="decision" value="reject">驳回</button></form></li>')
     return ('<section class="surface" id="collection-panel"><h2>采集任务与候选审核</h2>'
-            '<p>定时任务只在本机程序运行时触发；失败原因保留，可手动重试。查询热度只影响人工复核顺序。</p>'
+            '<p>OSM 采集限定校园周边 3 公里，间隔至少 5 分钟，只暂存候选；高德实时结果不入库。'
+            '来源：<a href="https://www.openstreetmap.org/copyright">OpenStreetMap / ODbL</a>。'
+            '任务在后台运行，刷新页面可查看状态；确认许可、坐标及地点后再审核入库。</p>'
+            f'<form method="post" action="/collect-osm">{hidden}<button>从 OSM 获取周边候选</button></form>'
+            '<p>本机文件定时任务仍支持；查询热度只影响人工复核顺序。</p>'
             '<h3>任务记录</h3><ol>' + (job_rows or '<li>暂无任务</li>') + '</ol>'
             '<h3>待审核候选</h3><ol>' + (''.join(candidate_rows) or '<li>暂无候选</li>') + '</ol></section>')
 
@@ -406,8 +412,25 @@ class LocalDemoServer(HTTPServer):
         self.server_name, self.server_port = self.server_address
 
     def service_actions(self):
-        if self.pilot:
-            run_due_jobs(self.db)
+        if not self.pilot:
+            return
+        run_due_jobs(self.db)
+        # Network I/O is in one background worker; SQLite writes stay on server thread.
+        if self.osm_future is not None:
+            if not self.osm_future.done():
+                return
+            try:
+                dataset = self.osm_future.result()
+            except Exception as exc:
+                finish_osm(self.db, self.osm_job, error='外部采集失败：' + type(exc).__name__)
+            else:
+                finish_osm(self.db, self.osm_job, dataset=dataset)
+            self.osm_future = None
+        job = claim_osm(self.db)
+        if job is not None:
+            from collect_osm import fetch
+            self.osm_job = job
+            self.osm_future = self.osm_pool.submit(fetch, self.school_reference)
 
 
 class DemoHandler(BaseHTTPRequestHandler):
@@ -511,7 +534,7 @@ class DemoHandler(BaseHTTPRequestHandler):
             self.serve_map_proxy()
             return
         if path in FORM_PATHS:
-            notice = 'pilot-only' if path in ('/login', '/logout', '/import', '/verify', '/candidate', '/retry') and not self.server.pilot else 'open-home'
+            notice = 'pilot-only' if path in ('/login', '/logout', '/import', '/verify', '/candidate', '/retry', '/collect-osm') and not self.server.pilot else 'open-home'
             self.send_response(303)
             self.send_header('Location', '/?notice=' + notice)
             self.send_header('Cache-Control', 'no-store')
@@ -540,7 +563,7 @@ class DemoHandler(BaseHTTPRequestHandler):
             if self.headers.get('Origin', '').lower() != allowed_origin:
                 self.send_error(403)
                 return
-        if self.path in ('/import', '/verify', '/candidate', '/retry') and not self.is_admin():
+        if self.path in ('/import', '/verify', '/candidate', '/retry', '/collect-osm') and not self.is_admin():
             self.send_error(403)
             return
         cookie = None
@@ -592,14 +615,23 @@ class DemoHandler(BaseHTTPRequestHandler):
                 self.send_page(radius, notice='候选已' + ('确认入库或更新。' if decision == 'accept' else '驳回。'),
                                filters=filters)
                 return
+            if self.path == '/collect-osm':
+                job_id = enqueue_osm(self.server.db)
+                self.send_page(radius, notice=f'OSM 采集任务 {job_id} 已排队。刷新查看进度和结果。', filters=filters)
+                return
             if self.path == '/retry':
                 raw_id = fields.get('job_id', [''])[0]
                 if not raw_id.isascii() or not raw_id.isdigit():
                     raise ValueError('采集任务编号无效。')
                 job = self.server.db.execute('SELECT * FROM collection_jobs WHERE id=?', (int(raw_id),)).fetchone()
-                if job is None or job['source_type'] != 'local_json' or job['status'] != 'failed':
+                if job is None or job['status'] != 'failed':
                     raise ValueError('任务不存在或不能重试。')
-                run_job(self.server.db, job['id'])
+                if job['provider'] == 'osm':
+                    enqueue_osm(self.server.db, retry_id=job['id'])
+                elif job['source_type'] == 'local_json':
+                    run_job(self.server.db, job['id'])
+                else:
+                    raise ValueError('上传任务请重新提交文件。')
                 self.send_page(radius, notice='任务已重试，请查看执行记录。', filters=filters)
                 return
             if self.path == '/login':
@@ -691,6 +723,7 @@ def start_server(pilot_db=None, open_browser=False, port=0, collection_file=None
         ensure_verification_table(db)
         ensure_query_interest_table(db)
         ensure_tables(db)
+        recover_osm(db)
         if collection_file is not None:
             path = str(Path(collection_file).resolve())
             existing = db.execute('''SELECT id FROM collection_jobs WHERE source_type='local_json'
@@ -710,6 +743,11 @@ def start_server(pilot_db=None, open_browser=False, port=0, collection_file=None
         if not server.pilot:
             seed_demo(db)
         server.db = db
+        server.osm_pool = ThreadPoolExecutor(max_workers=1)
+        server.osm_future = None
+        server.osm_job = None
+        if server.pilot:
+            server.school_reference = json.loads((Path(__file__).resolve().parent / 'samples' / 'pilot_osm.json').read_text(encoding='utf-8'))['school']
         server.token = secrets.token_urlsafe(24)
         server.admin_sessions = {}
         url = 'http://127.0.0.1:{}'.format(server.server_port)
@@ -726,6 +764,8 @@ def start_server(pilot_db=None, open_browser=False, port=0, collection_file=None
             server.serve_forever()
         except KeyboardInterrupt:
             pass
+        finally:
+            server.osm_pool.shutdown(wait=True)
 
 
 def main():

@@ -1,4 +1,4 @@
-"""本机采集任务：仅处理获准保存的 JSON 来源，不抓取地图候选。"""
+"""限定来源的采集任务和人工确认入库。"""
 import json
 from pathlib import Path
 import sqlite3
@@ -43,6 +43,57 @@ def ensure_tables(db):
         );
         CREATE INDEX IF NOT EXISTS collection_candidates_status ON collection_candidates(status);
     ''')
+    if 'provider' not in {r[1] for r in db.execute('PRAGMA table_info(collection_jobs)')}:
+        with db:
+            db.execute('ALTER TABLE collection_jobs ADD COLUMN provider TEXT')
+
+
+def enqueue_osm(db, retry_id=None):
+    # Keep legacy source_type constraints; provider distinguishes external jobs.
+    # At most one real query per five minutes, including failed queries.
+    with db:
+        last = db.execute("SELECT status, started_at FROM collection_jobs WHERE provider='osm' ORDER BY id DESC LIMIT 1").fetchone()
+        if last and last['status'] in ('pending', 'running'):
+            raise ValueError('已有 OSM 采集任务正在等待或执行。')
+        latest = db.execute("SELECT MAX(started_at) FROM collection_jobs WHERE provider='osm'").fetchone()[0]
+        if latest and datetime.fromisoformat(latest) > datetime.now(timezone.utc) - timedelta(minutes=5):
+            raise ValueError('OSM 采集间隔至少 5 分钟，请稍后再试。')
+        if retry_id is not None:
+            if db.execute("SELECT 1 FROM collection_jobs WHERE id=? AND provider='osm' AND status='failed'", (retry_id,)).fetchone() is None:
+                raise ValueError('只能重试失败的 OSM 任务。')
+        job = db.execute("INSERT INTO collection_jobs(source_type,provider,status,created_at) VALUES ('upload','osm','pending',?)", (utc_now(),))
+        return job.lastrowid
+
+
+def recover_osm(db):
+    with db:
+        db.execute("UPDATE collection_jobs SET status='failed',finished_at=?,error='进程中断，请重新采集。' WHERE provider='osm' AND status='running'", (utc_now(),))
+
+
+def claim_osm(db):
+    with db:
+        job = db.execute("SELECT id FROM collection_jobs WHERE provider='osm' AND status='pending' ORDER BY id LIMIT 1").fetchone()
+        if job:
+            db.execute("UPDATE collection_jobs SET status='running',started_at=?,run_count=run_count+1 WHERE id=?", (utc_now(), job['id']))
+            return job['id']
+    return None
+
+
+def finish_osm(db, job_id, dataset=None, error=None):
+    job = db.execute("SELECT status FROM collection_jobs WHERE id=? AND provider='osm'", (job_id,)).fetchone()
+    if not job or job['status'] != 'running':
+        raise ValueError('外部采集任务状态无效。')
+    try:
+        if error is not None:
+            raise ValueError(error)
+        with db:
+            count = _stage(db, job_id, dataset)
+            db.execute("UPDATE collection_jobs SET status='success',finished_at=?,candidate_count=?,error=NULL WHERE id=?", (utc_now(), count, job_id))
+        return True
+    except (ValueError, sqlite3.Error) as exc:
+        with db:
+            db.execute("UPDATE collection_jobs SET status='failed',finished_at=?,error=? WHERE id=?", (utc_now(), str(exc)[:240], job_id))
+        return False
 
 
 def create_file_job(db, source_path, interval_minutes=None):
