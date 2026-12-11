@@ -68,6 +68,12 @@ def to_dataset(payload, school):
         row.update(source_id=source_id, kind=kind, name=name, address=address or '未知（待核对）',
                    source_url=SOURCE + source_id, permission_url=LICENSE,
                    coordinate_system='WGS84', collected_at=now)
+        if kind in ('bank', 'atm'):
+            for key, raw in (('opening_hours', tags.get('opening_hours')),
+                             ('phone', tags.get('contact:phone') or tags.get('phone'))):
+                value = clean_text(raw)
+                if value:
+                    row[key] = value
         rows[source_id] = row
     ordered = sorted(rows.values(), key=lambda x: (x['kind'], distance_m(center, coordinates(x)), x['source_id']))
     if not ordered:

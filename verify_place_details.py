@@ -1,0 +1,64 @@
+"""Check extended place fields on an upgraded legacy database and through candidate review."""
+from contextlib import closing
+import json
+from pathlib import Path
+import sqlite3
+from tempfile import TemporaryDirectory
+
+from collection_jobs import create_upload_job, ensure_tables, review_candidate
+from demo_web import pilot_page
+from import_places import import_dataset, validate_dataset
+from linjing_db import connect
+
+
+def main():
+    sample = json.loads((Path(__file__).parent / 'samples/pilot_osm.json').read_text(encoding='utf-8'))
+    with TemporaryDirectory(prefix='linjing-fields-') as directory:
+        path = Path(directory) / 'legacy.sqlite'
+        # Represent the old schema; opening the existing database must migrate it.
+        with closing(sqlite3.connect(path)) as legacy:
+            legacy.execute('''CREATE TABLE places (
+                id INTEGER PRIMARY KEY, kind TEXT NOT NULL, name TEXT NOT NULL, address TEXT NOT NULL,
+                longitude REAL NOT NULL, latitude REAL NOT NULL, source TEXT NOT NULL,
+                version INTEGER NOT NULL DEFAULT 1, updated_at TEXT DEFAULT CURRENT_TIMESTAMP)''')
+            legacy.commit()
+        with closing(connect(path)) as db:
+            ensure_tables(db)
+            import_dataset(db, *validate_dataset(sample))
+            bank = next(p for p in sample['places'] if p['kind'] == 'bank')
+            community = next(p for p in sample['places'] if p['kind'] == 'community')
+            bank.update(opening_hours='测试 09:00–17:00', phone='测试电话', service_type='测试服务')
+            community.update(built_year='测试年代', avg_price='测试价格（非事实）',
+                             property_fee='测试物业费', amenity='测试配套')
+            job_id = create_upload_job(db, sample)
+            rows = db.execute("SELECT id FROM collection_candidates WHERE job_id=? AND status='pending' ORDER BY id",
+                              (job_id,)).fetchall()
+            for row in rows:
+                review_candidate(db, row['id'], True)
+            record = db.execute('SELECT * FROM places WHERE name=?', (bank['name'],)).fetchone()
+            assert record['phone'] == '测试电话' and record['version'] == 2
+            cid = db.execute('SELECT id FROM places WHERE name=?', (community['name'],)).fetchone()['id']
+            html = pilot_page(db, 'test-only', 3000, '', False, {'community': str(cid), 'kind': 'all'})
+            assert '测试年代' in html and '测试价格（非事实）' in html
+            html = pilot_page(db, 'test-only', 3000, '', False, {'community': '4', 'kind': 'all'})
+            assert '测试电话' in html and '网点服务资料' in html and '未知' in html
+            bank['phone'] = '未知'
+            bank['address'] = '未知（待核对）'
+            import_dataset(db, *validate_dataset(sample))
+            after = db.execute('SELECT * FROM places WHERE id=?', (record['id'],)).fetchone()
+            assert after['phone'] == record['phone'] and after['address'] == record['address']
+            assert after['version'] == record['version']
+            # Repeat the same collection with a different observation timestamp.
+            for place in sample['places']:
+                place['collected_at'] = '2026-12-11T00:00:00Z'
+            create_upload_job(db, sample)
+            for place in sample['places']:
+                place['collected_at'] = '2026-12-12T00:00:00Z'
+            repeated_job = create_upload_job(db, sample)
+            assert db.execute('SELECT candidate_count FROM collection_jobs WHERE id=?',
+                              (repeated_job,)).fetchone()[0] == 0
+            print('通过：旧库升级、扩展字段候选审核及页面展示、未知值保护、重复采集去重。数据为构造测试值。')
+
+
+if __name__ == '__main__':
+    main()

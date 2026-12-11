@@ -25,7 +25,7 @@ from collection_jobs import (create_file_job, create_upload_job, ensure_tables,
 from linjing_db import (connect, ensure_verification_table, ensure_query_interest_table,
                         latest_verifications, nearby_banks, nearby_communities, priority_queue,
                         record_query_interest, record_verification, review_correction,
-                        submit_address_correction)
+                        submit_address_correction, ensure_place_details, BANK_FIELDS, COMMUNITY_FIELDS)
 
 
 RADII = (100, 300, 1000, 3000)
@@ -207,6 +207,11 @@ def verification_state(place, check):
     return '未核验'
 
 
+def place_detail_html(place, fields):
+    return ''.join(f'<li>{escape(label)}：{escape(place[key] or "未知")}</li>'
+                   for key, label in fields.items())
+
+
 def community_links(db, place):
     if place['kind'] != 'bank':
         return ''
@@ -215,7 +220,8 @@ def community_links(db, place):
         return '<details><summary>查看网点周边小区</summary><p>3 公里内暂无已入库小区。</p></details>'
     links = ''.join(
         f'<li><a href="/?community={item["id"]}&radius=3000&kind=all">{escape(item["name"])}</a>'
-        f' · {item["distance_m"] / 1000:.2f} 公里（直线估算）</li>'
+        f' · {item["distance_m"] / 1000:.2f} 公里（直线估算）'
+        f'<details><summary>小区资料</summary><ul>{place_detail_html(item, COMMUNITY_FIELDS)}</ul></details></li>'
         for item in matches)
     return f'<details><summary>网点周边小区（{len(matches)}）</summary><ul>{links}</ul></details>'
 
@@ -290,7 +296,7 @@ def collection_panel(db, hidden):
 
 
 def pilot_page(db, token, radius, notice, is_admin, filters, map_config=None):
-    communities = db.execute("SELECT id, name, longitude, latitude FROM places WHERE kind = 'community' ORDER BY name, id").fetchall()
+    communities = db.execute("SELECT * FROM places WHERE kind = 'community' ORDER BY name, id").fetchall()
     if not communities:
         return '<!doctype html><html lang="zh-CN"><meta charset="utf-8"><p>数据库里还没有小区记录。</p></html>'
     inventory = {row['kind']: row['total'] for row in db.execute(
@@ -330,6 +336,7 @@ def pilot_page(db, token, radius, notice, is_admin, filters, map_config=None):
         f'<div class="place-meta"><span class="badge {row["kind"]}-badge">{"ATM" if row["kind"] == "atm" else "银行网点"}</span>'
         f'<span class="badge">版本 {row["version"]}{" · 本机修订" if row["version"] > 1 else ""}</span></div>'
         f'<p class="verification-state">{verification_state(row, checks.get(row["id"]))}</p>'
+        + f'<details><summary>网点服务资料</summary><ul>{place_detail_html(row, BANK_FIELDS)}</ul></details>'
         + verification_evidence(checks.get(row['id']))
         + f'<details><summary>查看来源与核验状态</summary>{place_sources(references.get(row["id"]))}</details>'
         + community_links(db, row)
@@ -379,6 +386,7 @@ def pilot_page(db, token, radius, notice, is_admin, filters, map_config=None):
 {message}
 <section class="surface" id="query"><div class="query-header"><h2 class="section-label">{icon('search')} 发现附近</h2><span class="subtle-label">选择一个小区，开启周边探索</span></div>
 <form class="filters" method="get" action="/"><label>所在小区<select name="community">{community_options}</select></label><label>探索范围<select name="radius">{options}</select></label><label>设施类型<select name="kind">{kind_options}</select></label><button>{icon('search')}查已入库地点</button></form><p class="query-help">试点样本按学校面历史参考点（WGS84 114.210700, 22.687940）选取，参考点不是校门；筛选距离按所选小区代表点计算。</p>{'<p class="query-help">想看更多地点？请在下方地图点击「查银行」或「查小区」。高德实时结果可翻页，仅临时显示。</p>' if map_config else ''}</section>
+<section class="surface"><details><summary>所选小区资料 · {escape(community['name'])}</summary><ul>{place_detail_html(community, COMMUNITY_FIELDS)}</ul><p>资料来自对应地点来源；未知值不等于零，不代表实地核验。</p></details></section>
 <section class="query-stats" aria-label="当前查询统计"><div><strong>当前结果 · {len(rows)} 处</strong><p>试点库现有 {inventory.get('community', 0)} 个小区、{inventory.get('bank', 0)} 家银行、{inventory.get('atm', 0)} 台 ATM；尚未覆盖周边全部地点。当前结果随小区、范围和类型筛选变化。</p></div><div class="stat-bars">{chart}</div></section>
 <div class="query-layout"><div class="map-panel"><div class="panel-heading"><h3 class="section-label">{icon('compass')} 周边分布</h3><small>{"高德地图 · 参考点" if map_config else "相对位置示意"}</small></div><div class="map-shell"><span class="map-label">{escape(community['name'])} · {radius:,} m</span>{map_widget(community, rows, radius, map_config, location_diagram(community, rows, radius), school)}</div><div class="map-legend"><span><i class="legend-dot" style="background:#7da58c"></i>所选小区</span><span><i class="legend-dot" style="background:#8871cd"></i>银行网点</span><span><i class="legend-dot" style="background:#c99c5d"></i>ATM</span></div></div>
 <section id="amap-live-results" hidden><h3>高德实时结果 <span id="amap-live-count" class="count"></span></h3><p>学校周边 3 公里 · 仅本次搜索显示的候选</p><div id="amap-live-pager" hidden><button type="button" id="amap-prev-page">上一页</button><span id="amap-page-label"></span><button type="button" id="amap-next-page">下一页</button></div></section></div><section class="saved-places" aria-label="已入库地点"><div class="panel-heading"><h3>已入库样本 <span class="count">{len(rows):02d}</span></h3><small>按直线距离排序</small></div>
@@ -679,6 +687,7 @@ def start_server(pilot_db=None, open_browser=False, port=0, collection_file=None
         db = sqlite3.connect(pilot_db.resolve().as_uri() + '?mode=rw', uri=True)
         db.row_factory = sqlite3.Row
         db.execute('PRAGMA foreign_keys = ON')
+        ensure_place_details(db)
         ensure_verification_table(db)
         ensure_query_interest_table(db)
         ensure_tables(db)

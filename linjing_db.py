@@ -3,6 +3,20 @@ import math
 import sqlite3
 
 
+BANK_FIELDS = {'opening_hours': '营业时间', 'service_type': '服务类型', 'phone': '联系电话'}
+COMMUNITY_FIELDS = {'built_year': '建成年代', 'avg_price': '均价（注明日期和单位）',
+                    'property_fee': '物业费（注明单位）', 'amenity': '周边配套'}
+PLACE_DETAILS = {**BANK_FIELDS, **COMMUNITY_FIELDS}
+
+
+def ensure_place_details(db):
+    present = {row[1] for row in db.execute('PRAGMA table_info(places)')}
+    with db:
+        for column in PLACE_DETAILS:
+            if column not in present:
+                db.execute('ALTER TABLE places ADD COLUMN ' + column + ' TEXT')
+
+
 def connect(path):
     db = sqlite3.connect(path)
     db.row_factory = sqlite3.Row
@@ -46,6 +60,7 @@ def connect(path):
             last_searched_at TEXT
         );
     ''')
+    ensure_place_details(db)
     return db
 
 

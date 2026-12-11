@@ -73,7 +73,7 @@ def _stage(db, job_id, dataset):
     source = metadata[0]
     originals = {item['source_id'].strip(): item for item in dataset['places']}
     count = 0
-    for external_id, kind, name, address, longitude, latitude in rows:
+    for external_id, kind, name, address, longitude, latitude, details in rows:
         item = dict(originals[external_id])
         item.update(source_id=external_id, kind=kind, name=name, address=address,
                     longitude=longitude, latitude=latitude)
@@ -82,8 +82,15 @@ def _stage(db, job_id, dataset):
         latest = db.execute('''SELECT id,dataset_json,status FROM collection_candidates
             WHERE source_url=? AND source_id=? ORDER BY id DESC LIMIT 1''',
             (source, external_id)).fetchone()
-        if latest and latest['dataset_json'] == payload:
-            continue
+        # Fetch timestamps are evidence, not changes in place attributes.
+        if latest:
+            prior = json.loads(latest['dataset_json'])
+            def comparable(snapshot):
+                snapshot = dict(snapshot)
+                snapshot['places'] = [dict(record, collected_at=None) for record in snapshot['places']]
+                return snapshot
+            if comparable(prior) == comparable(one):
+                continue
         if latest and latest['status'] == 'pending':
             if latest['dataset_json'] != payload:
                 db.execute('UPDATE collection_candidates SET dataset_json=?,job_id=?,created_at=? WHERE id=?',

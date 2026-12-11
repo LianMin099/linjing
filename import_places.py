@@ -7,7 +7,7 @@ from pathlib import Path
 import sqlite3
 from urllib.parse import urlsplit
 
-from linjing_db import connect, distance_m
+from linjing_db import connect, distance_m, BANK_FIELDS, COMMUNITY_FIELDS, PLACE_DETAILS, ensure_place_details
 
 
 def required_text(record, field):
@@ -76,7 +76,16 @@ def validate_dataset(dataset):
             if external_id in seen:
                 raise ValueError('来源编号重复')
             seen.add(external_id)
-            rows.append((external_id, kind, name, address, *point))
+            details = {}
+            fields = COMMUNITY_FIELDS if kind == 'community' else BANK_FIELDS
+            for key in fields:
+                if key in place and place[key] is not None:
+                    value = required_text(place, key)
+                    if len(value) > 300:
+                        raise ValueError('{} 字段超过 300 字'.format(key))
+                    if value not in ('未知', '未知（待核对）'):
+                        details[key] = value
+            rows.append((external_id, kind, name, address, *point, details))
         except ValueError as error:
             raise ValueError('第 {} 条：{}'.format(index, error)) from error
     return (source, permission, school_source, school_permission, *center), rows
@@ -85,6 +94,7 @@ def validate_dataset(dataset):
 def import_dataset(db, metadata, rows):
     """按来源编号增量合并；人工审核通过的地址不被来源数据覆盖。"""
     source, permission, school_source, school_permission, school_lon, school_lat = metadata
+    ensure_place_details(db)
     with db:
         db.execute('BEGIN IMMEDIATE')
         db.execute('''
@@ -113,20 +123,26 @@ def import_dataset(db, metadata, rows):
             collected_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
         )''')
         added = 0
-        for external_id, kind, name, address, longitude, latitude in rows:
+        for external_id, kind, name, address, longitude, latitude, details in rows:
             existing = db.execute('''SELECT p.* FROM place_imports i JOIN places p ON p.id=i.place_id
                 WHERE i.source_url=? AND i.source_id=?''', (source, external_id)).fetchone()
             if existing:
                 protected = db.execute('''SELECT 1 FROM corrections WHERE place_id=? AND status='approved'
                     LIMIT 1''', (existing['id'],)).fetchone() is not None
-                candidate = dict(kind=kind, name=name, address=existing['address'] if protected else address,
+                candidate = dict(kind=kind, name=name, address=existing['address'] if protected or address in ('未知', '未知（待核对）') else address,
                                  longitude=longitude, latitude=latitude)
+                candidate.update(details)
+                fields_for_kind = COMMUNITY_FIELDS if kind == 'community' else BANK_FIELDS
+                for field in PLACE_DETAILS:
+                    if field not in fields_for_kind:
+                        candidate[field] = None
                 changed = [field for field, value in candidate.items() if existing[field] != value]
                 if changed:
-                    db.execute('''UPDATE places SET kind=?, name=?, address=?, longitude=?, latitude=?,
-                        version=version+1, updated_at=CURRENT_TIMESTAMP WHERE id=?''',
-                        (candidate['kind'], candidate['name'], candidate['address'],
-                         candidate['longitude'], candidate['latitude'], existing['id']))
+                    # Keys are selected from fixed known fields, never arbitrary input.
+                    assignments = ', '.join(field + '=?' for field in changed)
+                    db.execute('UPDATE places SET ' + assignments +
+                               ', version=version+1, updated_at=CURRENT_TIMESTAMP WHERE id=?',
+                               tuple(candidate[field] for field in changed) + (existing['id'],))
                     db.execute('''INSERT INTO place_changes
                         (place_id,old_version,new_version,source_url,source_id,changed_fields)
                         VALUES (?,?,?,?,?,?)''', (existing['id'], existing['version'], existing['version'] + 1,
@@ -136,6 +152,10 @@ def import_dataset(db, metadata, rows):
                 INSERT INTO places (kind, name, address, longitude, latitude, source)
                 VALUES (?, ?, ?, ?, ?, ?)
             ''', (kind, name, address, longitude, latitude, source))
+            if details:
+                assignments = ', '.join(field + '=?' for field in details)
+                db.execute('UPDATE places SET ' + assignments + ' WHERE id=?',
+                           tuple(details.values()) + (record.lastrowid,))
             db.execute('''
                 INSERT INTO place_imports (source_url, source_id, place_id, permission_url, coordinate_system,
                     school_source_url, school_permission_url, school_longitude, school_latitude)

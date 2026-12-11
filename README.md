@@ -77,3 +77,5 @@ JSON 顶层包含 `coordinate_system`（目前只接受 `WGS84`）、`source_url
 当前验证仅覆盖本机试点，不代表独立服务器部署已完成。
 
 决赛准备：[交付与开发计划](docs/决赛准备.md) · [Linux 部署与彩排](docs/决赛部署.md)。
+
+决赛扩展资料：银行和 ATM 支持营业时间、服务类型、电话；小区支持建成年代、均价（含日期与单位）、物业费（含单位）、周边配套。获许可的来源 JSON 可提供 opening_hours、service_type、phone、built_year、avg_price、property_fee、amenity 等可选字符串，缺失显示未知且不覆盖已有值，审核通过后更新版本。运行 python -B verify_place_details.py 复验。
