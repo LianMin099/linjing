@@ -427,7 +427,7 @@ def pilot_page(db, token, radius, notice, is_admin, filters, map_config=None):
     home_offset, home_nav=pager(filters,radius,community['id'],'home_page',len(home_rows),10,'home-directory')
     homes=''.join(f'<li><strong>{escape(row["name"])}</strong><p>{escape(row["address"])}</p><ul>{place_detail_html(row,COMMUNITY_FIELDS)}</ul><a href="/?{escape(urlencode(dict(community=row["id"], radius=radius, kind=kind)),quote=True)}#query">查询此小区周边</a></li>' for row in home_rows[home_offset:home_offset+10])
     home_fields=''.join(f'<label>{label}<input type="number" min="1" max="9999999" name="{field}" value="{escape(filters.get(field,""),quote=True)}" placeholder="不限"></label>' for field,label in (('year_min','最早建成年代'),('year_max','最晚建成年代'),('price_min','最低均价（元/㎡）'),('price_max','最高均价（元/㎡）')))
-    home_directory=(f'<section class="surface" id="home-directory"><h2>小区资料查询</h2><p>筛选已入库小区；仅比较明确的年份与元/㎡数值；年份或价格上下限颠倒时没有匹配。未知资料不计入数值筛选，价格不代表当前成交价。</p><form method="get" action="/#home-directory" class="home-filters"><input type="hidden" name="community" value="{community["id"]}"><input type="hidden" name="radius" value="{radius}"><input type="hidden" name="kind" value="{kind}">{home_fields}<button>筛选小区</button><a href="/?community={community["id"]}&amp;radius={radius}&amp;kind={kind}#home-directory">清除筛选</a></form>{home_nav}<ol class="home-results">{homes or "<li>没有符合筛选条件的小区；资料未知不等于零。</li>"}</ol>{home_nav}</section>')
+    home_directory=(f'<section class="surface" id="home-directory"><h2>小区资料查询</h2><p>筛选已入库小区；仅比较明确的年份与元/㎡数值；年份或价格上下限颠倒时没有匹配。未知资料不计入数值筛选，价格不代表当前成交价。</p><form method="get" action="/#home-directory" class="home-filters"><input type="hidden" name="community" value="{community["id"]}"><input type="hidden" name="radius" value="{radius}"><input type="hidden" name="kind" value="{kind}">{home_fields}<button>筛选小区</button><a class="clear-filters" href="/?community={community["id"]}&amp;radius={radius}&amp;kind={kind}#home-directory">清除筛选</a></form>{home_nav}<ol class="home-results">{homes or "<li>没有符合筛选条件的小区；资料未知不等于零。</li>"}</ol>{home_nav}</section>')
     sort_options=''.join(f'<option value="{value}"{" selected" if value==order else ""}>{label}</option>' for value,label in (('distance','距离从近到远'),('farthest','距离从远到近'),('name','名称排序')))
     counts = {place_kind: sum(row['kind'] == place_kind for row in rows) for place_kind in ('bank', 'atm')}
     scale = max(1, *counts.values())
@@ -475,7 +475,7 @@ def pilot_page(db, token, radius, notice, is_admin, filters, map_config=None):
         admin_panel = (f'<p>当前身份：访客。可以提交纠错，审核需要管理员登录。</p>'
                        f'<form method="post" action="/login">{hidden}'
                        '<label>本次管理员口令 <input name="code" type="password" maxlength="64" required></label> '
-                       '<button>管理员登录</button></form><small>本机模式查看启动窗口，线上模式由管理员提供口令。</small>')
+                       '<button>管理员登录</button></form><small>线上评审请使用随提交材料提供的管理员口令；本机运行可查看启动窗口。</small>')
     verification_panel = ''
     priority_panel = ''
     if is_admin:
@@ -498,11 +498,11 @@ def pilot_page(db, token, radius, notice, is_admin, filters, map_config=None):
 <meta name="viewport" content="width=device-width, initial-scale=1"><title>邻境 · 真实样本查询</title>
 <style>{PILOT_CSS}</style>
 <aside class="sidebar"><a class="brand" href="/" aria-label="邻境首页"><span class="brand-mark">{icon('pin')}</span><span class="brand-text"><strong>邻境</strong><small>LINJING</small></span></a>
-<p class="nav-label">WORKSPACE</p><nav aria-label="页面导航"><a class="nav-link active" href="#query" aria-label="探索周边">{icon('compass')}<span class="nav-text">探索周边</span></a><a class="nav-link" href="#review" aria-label="纠错与反馈">{icon('edit')}<span class="nav-text">纠错与反馈</span></a><a class="nav-link" href="#admin" aria-label="管理工作台">{icon('shield')}<span class="nav-text">管理工作台</span></a></nav>
+<p class="nav-label">功能导航</p><nav aria-label="页面导航"><a class="nav-link active" href="#query" aria-label="探索周边">{icon('compass')}<span class="nav-text">探索周边</span></a><a class="nav-link" href="#home-directory" aria-label="小区资料">{icon('grid')}<span class="nav-text">小区资料</span></a><a class="nav-link" href="#review" aria-label="纠错与反馈">{icon('edit')}<span class="nav-text">纠错与反馈</span></a><a class="nav-link" href="#admin" aria-label="管理工作台">{icon('shield')}<span class="nav-text">管理工作台</span></a></nav>
 <div class="sidebar-note">{icon('pin')}<strong>从校园，走向周边</strong>深圳信息职业技术大学<br>周边 3 公里 · 试点探索</div></aside>
 <div class="workspace"><header class="topbar"><div class="breadcrumb">邻境工作台 <b>／ &nbsp; 探索周边</b></div><div class="user-pill"><span class="avatar">{icon('shield') if is_admin else icon('grid')}</span>{'管理员模式' if is_admin else '访客模式'}</div></header>
 <main><div class="page-heading"><div><h1>探索周边</h1><p>让身边的信息，更近一步。</p></div><span class="local-tag"><span class="status-dot"></span>本地试点 · 深圳龙岗</span></div>
-<section class="hero"><div class="hero-copy"><div class="eyebrow">A LITTLE CLOSER TO YOUR NEIGHBORHOOD</div><h2>熟悉一座城，<br>从<em>身边的每一处</em>开始。</h2><p>发现小区附近的银行与 ATM，让每次出发都有据可依。</p><a class="hero-link" href="#query">探索我的周边 {icon('arrow')}</a></div>{CITY_ART}</section>
+<section class="hero"><div class="hero-copy"><div class="eyebrow">校园周边 · 银行与小区</div><h2>熟悉一座城，<br>从<em>身边的每一处</em>开始。</h2><p>发现小区附近的银行与 ATM，让每次出发都有据可依。</p><a class="hero-link" href="#query">探索我的周边 {icon('arrow')}</a></div>{CITY_ART}</section>
 {message}
 <section class="surface" id="query"><div class="query-header"><h2 class="section-label">{icon('search')} 发现附近</h2><span class="subtle-label">选择一个小区，开启周边探索</span></div>
 <form class="filters" method="get" action="/"><label>所在小区<select name="community">{community_options}</select></label><label>探索范围<select name="radius">{options}</select></label><label>设施类型<select name="kind">{kind_options}</select></label><label>排序<select name="sort">{sort_options}</select></label><button>{icon('search')}查已入库地点</button></form><p class="query-help">试点样本按学校面历史参考点（WGS84 114.210700, 22.687940）选取，参考点不是校门；筛选距离按所选小区代表点计算。</p>{'<p class="query-help">想看更多地点？请在下方地图点击「查银行」或「查小区」。高德实时结果可翻页，仅临时显示。</p>' if map_config else ''}</section>
@@ -518,7 +518,7 @@ def pilot_page(db, token, radius, notice, is_admin, filters, map_config=None):
 {verification_panel}
 {collection_panel(db, hidden, dict(filters, community=str(community['id'])), radius) if is_admin else ''}
 {priority_panel}
-<footer class="footer"><span>邻境 LINJING · 发现身边，连接生活</span><span>本地试点版本 · 修改保存在本机数据库</span></footer></main></div></html>'''
+<footer class="footer"><span>邻境 LINJING · 发现身边，连接生活</span><span>校园周边试点 · 审核与更新记录保存在数据库</span></footer></main></div></html>'''
 
 
 class LocalDemoServer(HTTPServer):
