@@ -81,3 +81,5 @@ JSON 顶层包含 `coordinate_system`（目前只接受 `WGS84`）、`source_url
 决赛扩展资料：银行和 ATM 支持营业时间、服务类型、电话；小区支持建成年代、均价（含日期与单位）、物业费（含单位）、周边配套。获许可的来源 JSON 可提供 opening_hours、service_type、phone、built_year、avg_price、property_fee、amenity 等可选字符串，缺失显示未知且不覆盖已有值，审核通过后更新版本。运行 python -B verify_place_details.py 复验。
 
 管理员可在「采集任务与候选审核」点击「从 OSM 获取周边候选」，后台查询并刷新查看状态，间隔至少 5 分钟。实际接口不可用时显示失败，可稍后重试。确认来源许可及地点后才入库。python -B verify_osm_jobs.py 验证构造响应的成功、失败与重启恢复。
+
+OSM 外部采集使用 [Private.coffee Overpass](https://overpass.private.coffee/)，单次请求并限频；上游超时、HTTP 错误、非 JSON 响应和证书失败会明确记录，失败不产生候选。当前真实外部采集仍待云端复验；不计已获取真实候选。

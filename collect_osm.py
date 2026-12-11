@@ -5,10 +5,19 @@ import json
 from pathlib import Path
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
+from urllib.error import HTTPError, URLError
+import socket
+import ssl
 
 from import_places import coordinates, distance_m, validate_dataset
 
-ENDPOINT = 'https://overpass-api.de/api/interpreter'
+# This provider explicitly permits application access (including non-editing apps).
+ENDPOINT = 'https://overpass.private.coffee/api/interpreter'
+PROVIDER_TERMS = 'https://overpass.private.coffee/'
+
+
+class CollectionError(ValueError):
+    """Safe, user-facing diagnosis of an upstream collection failure."""
 SOURCE = 'https://www.openstreetmap.org/'
 LICENSE = SOURCE + 'copyright'
 MAX_RESPONSE = 2 * 1024 * 1024
@@ -85,13 +94,30 @@ def to_dataset(payload, school):
 def fetch(school):
     request = Request(ENDPOINT, data=urlencode({'data': build_query(school)}).encode('ascii'),
                       headers={'User-Agent': 'LinjingStudentPilot/1.0 (https://github.com/LianMin099/linjing)',
-                               'Content-Type': 'application/x-www-form-urlencoded'})
+                               'Content-Type': 'application/x-www-form-urlencoded',
+                               'Accept': 'application/json'})
     # One request, no automatic retries. Bound response size and wait time.
-    with urlopen(request, timeout=35) as response:
-        data = response.read(MAX_RESPONSE + 1)
+    try:
+        with urlopen(request, timeout=35) as response:
+            data = response.read(MAX_RESPONSE + 1)
+    except HTTPError as exc:
+        raise CollectionError('OSM 服务返回 HTTP {}；未保存候选。'.format(exc.code)) from None
+    except (socket.timeout, TimeoutError):
+        raise CollectionError('OSM 服务请求超时；未保存候选。') from None
+    except URLError as exc:
+        if isinstance(exc.reason, ssl.SSLError):
+            raise CollectionError('OSM 服务证书校验失败；未保存候选。') from None
+        if isinstance(exc.reason, (socket.timeout, TimeoutError)):
+            raise CollectionError('OSM 服务请求超时；未保存候选。') from None
+        raise CollectionError('OSM 服务网络连接失败；未保存候选。') from None
     if len(data) > MAX_RESPONSE:
-        raise ValueError('OSM 响应超过 2 MiB，停止处理。')
-    return to_dataset(json.loads(data), school)
+        raise CollectionError('OSM 响应超过 2 MiB，停止处理。')
+    try:
+        return to_dataset(json.loads(data), school)
+    except (UnicodeError, ValueError) as exc:
+        if isinstance(exc, (json.JSONDecodeError, UnicodeError)):
+            raise CollectionError('OSM 服务未返回有效 JSON（可能是网关或服务异常）；未保存候选。') from None
+        raise CollectionError(str(exc)) from None
 
 
 def main():

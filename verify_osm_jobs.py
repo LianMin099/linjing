@@ -3,10 +3,16 @@ from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import json
+from unittest.mock import patch
+from urllib.error import HTTPError, URLError
+from contextlib import contextmanager
+import ssl
+import socket
+import collect_osm
 from tempfile import TemporaryDirectory
 
 from collection_jobs import (claim_osm, enqueue_osm, ensure_tables, finish_osm, recover_osm, review_candidate)
-from collect_osm import to_dataset
+from collect_osm import to_dataset, fetch, CollectionError
 from linjing_db import connect
 
 
@@ -17,6 +23,37 @@ def main():
                               'lat': school['latitude'], 'tags': {'amenity': 'bank', 'name': '测试银行',
                                                                     'opening_hours': '09:00-17:00'}}]}
     dataset = to_dataset(response, school)
+    # The request is fixed, bounded and POST-only. Exercise transport without a real request.
+    @contextmanager
+    def fake_response(data):
+        class Response:
+            def read(self, maximum):
+                assert maximum == collect_osm.MAX_RESPONSE + 1
+                return data
+        yield Response()
+
+    with patch('collect_osm.urlopen', return_value=fake_response(json.dumps(response).encode())) as opened:
+        assert fetch(school)['places'][0]['source_id'] == 'node/1234'
+        req = opened.call_args[0][0]
+        assert req.full_url == collect_osm.ENDPOINT and req.get_method() == 'POST'
+        assert opened.call_count == 1
+    for payload, expected in ((b'<html>gateway</html>', 'JSON'), (b'x' * (collect_osm.MAX_RESPONSE + 1), '2 MiB')):
+        with patch('collect_osm.urlopen', return_value=fake_response(payload)):
+            try:
+                fetch(school)
+            except CollectionError as exc:
+                assert expected in str(exc)
+            else:
+                raise AssertionError('Invalid payload accepted')
+    for exc, expected in ((HTTPError(collect_osm.ENDPOINT, 502, 'Bad Gateway', None, None), '502'),
+                          (socket.timeout(), '超时'), (URLError(ssl.SSLError('test')), '证书')):
+        with patch('collect_osm.urlopen', side_effect=exc):
+            try:
+                fetch(school)
+            except CollectionError as error:
+                assert expected in str(error)
+            else:
+                raise AssertionError('Upstream error not surfaced')
     with TemporaryDirectory() as temp, closing(connect(str(Path(temp) / 'test.sqlite'))) as db:
         ensure_tables(db)
         first = enqueue_osm(db)
