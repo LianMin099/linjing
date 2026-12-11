@@ -468,8 +468,34 @@ class DemoHandler(BaseHTTPRequestHandler):
         values = self.headers.get_all('Host', [])
         return len(values) == 1 and values[0].lower() in accepted
 
+    def health(self, head=False):
+        if not self.valid_host():
+            self.send_error(404)
+            return
+        try:
+            self.server.db.execute('SELECT 1').fetchone()
+            body, status = b'ok\n', 200
+        except sqlite3.Error:
+            body, status = b'unavailable\n', 503
+        self.send_response(status)
+        self.send_header('Content-Type', 'text/plain; charset=utf-8')
+        self.send_header('Content-Length', str(len(body)))
+        self.send_header('Cache-Control', 'no-store')
+        self.end_headers()
+        if not head:
+            self.wfile.write(body)
+
+    def do_HEAD(self):
+        if urlsplit(self.path).path == '/healthz':
+            self.health(head=True)
+        else:
+            self.send_error(405)
+
     def do_GET(self):
         path = urlsplit(self.path).path
+        if path == '/healthz':
+            self.health()
+            return
         if not self.valid_host():
             self.send_error(404)
             return
@@ -629,7 +655,7 @@ class DemoHandler(BaseHTTPRequestHandler):
 
 
 def deployment_settings():
-    # Keep the service on loopback. Only an HTTPS reverse proxy should expose it.
+    # Only an HTTPS reverse proxy should expose the application publicly.
     hosts = {host.strip().lower() for host in os.environ.get('LJ_PUBLIC_HOSTS', '').split(',') if host.strip()}
     if any(not re.fullmatch(r'[a-z0-9.-]+(?::[0-9]{1,5})?', host) for host in hosts):
         raise ValueError('LJ_PUBLIC_HOSTS must contain exact host names, separated by commas')
@@ -641,8 +667,10 @@ def deployment_settings():
     return hosts, code
 
 
-def start_server(pilot_db=None, open_browser=False, port=0, collection_file=None, interval_minutes=None):
+def start_server(pilot_db=None, open_browser=False, port=0, collection_file=None, interval_minutes=None, host='127.0.0.1'):
     public_hosts, configured_code = deployment_settings()
+    if host not in ('127.0.0.1', '0.0.0.0') or (host != '127.0.0.1' and not public_hosts):
+        raise ValueError('Non-loopback binding requires explicit LJ_PUBLIC_HOSTS and administrator configuration')
     if public_hosts and pilot_db is None:
         raise ValueError('Public mode is available only for the pilot database')
     if pilot_db is None:
@@ -660,7 +688,7 @@ def start_server(pilot_db=None, open_browser=False, port=0, collection_file=None
                 AND source_path=? AND interval_minutes IS ? LIMIT 1''', (path, interval_minutes)).fetchone()
             if existing is None:
                 create_file_job(db, path, interval_minutes)
-    with closing(db), LocalDemoServer(('127.0.0.1', port), DemoHandler) as server:
+    with closing(db), LocalDemoServer((host, port), DemoHandler) as server:
         server.public_hosts = public_hosts
         server.public_mode = bool(public_hosts)
         server.pilot = pilot_db is not None

@@ -17,14 +17,14 @@ def main():
     host = 'review.example.test'
     password = 'test-only-credential-1234'
     env = {k: v for k, v in os.environ.items() if not k.startswith('LJ_')}
-    env.update(PYTHONIOENCODING='utf-8', LJ_PUBLIC_HOSTS=host, LJ_ADMIN_CODE=password)
+    env.update(PYTHONIOENCODING='utf-8', LJ_PUBLIC_HOSTS=host, LJ_ADMIN_CODE=password, LJ_DB=str(Path('data') / 'review.sqlite'))
     with TemporaryDirectory(prefix='linjing-public-test-') as tmp:
         folder = Path(tmp)
         for name in FILES:
             dest = folder / name
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(root / name, dest)
-        process = subprocess.Popen([sys.executable, '-B', 'run_pilot.py'], cwd=folder,
+        process = subprocess.Popen([sys.executable, '-B', 'run_pilot.py', '--host', '0.0.0.0'], cwd=folder,
                                    env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                    text=True, encoding='utf-8')
         try:
@@ -49,11 +49,16 @@ def main():
                     conn.close()
 
             assert request('GET', '/', hostname='unapproved.example.test')[0] == 404
+            assert request('GET', '/healthz') == (200, None, 'ok\n')
+            assert request('HEAD', '/healthz') == (200, None, '')
+            assert request('GET', '/healthz', hostname='unapproved.example.test')[0] == 404
+            assert (folder/'data/review.sqlite').exists()
             status, _, html = request('GET', '/')
             assert status == 200 and '当前结果 · 3 处' in html
             token = re.search(r'name="token" value="([^"]+)"', html).group(1)
             fields = {'token': token, 'code': password, 'radius': 3000}
             assert request('POST', '/login', fields, origin='https://other.example.test')[0] == 403
+            assert request('POST', '/login', fields, origin='http://' + host)[0] == 403
             st, ca, _ = request('POST', '/login', fields)
             assert st == 303 and '; Secure' in ca and '; HttpOnly' in ca
             st, cb, _ = request('POST', '/login', fields)
