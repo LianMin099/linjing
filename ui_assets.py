@@ -100,3 +100,9 @@ PILOT_CSS += """
 PILOT_CSS += """
 #map-tools{padding:12px;background:white;display:flex;flex-wrap:wrap;gap:8px;align-items:center}#map-tools[hidden]{display:none}#map-tools button,#map-tools select{padding:7px 10px;background:#eeebfa;color:#594891;border:1px solid #e6dff4;border-radius:8px;font-size:12px}#map-tools label{display:flex;align-items:center;gap:6px;font-size:12px}#map-tools p,#map-tools ul{width:100%;margin:0;color:#706b81;font-size:12px}#map-box-list{max-height:140px;overflow:auto}#map-reset{margin:0}
 """
+
+PILOT_CSS += """
+.list-pager{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 0;font-size:12px;color:#706b81}.list-pager a{padding:7px 12px;border-radius:8px;background:#eeebfa;color:#594891}.home-filters{display:flex;flex-wrap:wrap;gap:12px;align-items:flex-end}.home-filters label{flex:1 1 135px}.home-results{padding-left:22px}.home-results>li{border-bottom:1px solid #e8e4f2;padding:10px 0}.home-results>li p{font-size:13px;margin:4px 0}.home-results ul{display:flex;flex-wrap:wrap;gap:10px;list-style:none;padding:0;font-size:12px}.home-results a{font-size:12px;color:#705bae}
+"""
+
+PILOT_CSS += "\n@media(min-width:901px){.filters{grid-template-columns:1.2fr 1fr 1fr 1fr auto}}\n"

@@ -6,7 +6,7 @@ import sqlite3
 from tempfile import TemporaryDirectory
 
 from collection_jobs import create_upload_job, ensure_tables, review_candidate
-from demo_web import pilot_page
+from demo_web import pilot_page, pilot_filters, numeric_home_value, home_matches
 from import_places import import_dataset, validate_dataset
 from linjing_db import connect
 
@@ -57,6 +57,26 @@ def main():
             repeated_job = create_upload_job(db, sample)
             assert db.execute('SELECT candidate_count FROM collection_jobs WHERE id=?',
                               (repeated_job,)).fetchone()[0] == 0
+            # Synthetic values only: strict numeric filtering excludes unknown or wrong units.
+            assert numeric_home_value('2020年','built_year') == 2020
+            assert numeric_home_value('45000元/㎡（2026年11月）','avg_price') == 45000
+            assert numeric_home_value('45000元/月','avg_price') is None
+            assert numeric_home_value('未知','built_year') is None
+            assert not home_matches({'built_year':None,'avg_price':'未知'}, {'price_min':'10000'})
+            assert home_matches({'built_year':'2020年','avg_price':'45000元/㎡（样本日期）'}, {'year_min':'2019','price_max':'50000'})
+            # Isolate pagination verification from actual database and map traffic.
+            center=db.execute("SELECT * FROM places WHERE kind='community' ORDER BY id LIMIT 1").fetchone()
+            with db:
+                for i in range(12):
+                    db.execute("INSERT INTO places(kind,name,address,longitude,latitude,source) VALUES('bank',?,?,?,?,?)", ('分页测试银行%02d'%i,'测试地址',center['longitude'],center['latitude'],'test-only'))
+                for i in range(12):
+                    db.execute("INSERT INTO places(kind,name,address,longitude,latitude,source,built_year,avg_price) VALUES('community',?,?,?,?,?,?,?)", ('分页测试小区%02d'%i,'测试地址',center['longitude'],center['latitude'],'test-only','2020年','45000元/㎡（测试）'))
+            filters=pilot_filters({'community':[str(center['id'])],'kind':['all'],'sort':['name'],'bank_page':['2'],'home_page':['2'],'year_min':['2019'],'price_max':['50000']})
+            html=pilot_page(db,'test-only',3000,'',False,filters)
+            assert '第 2 / 2 页 · 共 12 条' in html
+            assert '当前结果 · 15 处' in html and '第 2 / 2 页 · 共 15 条' in html
+            assert '地图银行标记与当前页同步' in html and 'id="saved-places"' in html
+            print('通过：筛选数值严格解析、未知值排除、银行排序/分页、小区筛选/分页。构造测试数据。')
             print('通过：旧库升级、扩展字段候选审核及页面展示、未知值保护、重复采集去重。数据为构造测试值。')
 
 

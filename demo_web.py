@@ -127,11 +127,53 @@ def pilot_filters(fields):
     community = fields.get('community', [''])[0]
     kind = fields.get('kind', ['all'])[0]
     page = fields.get('candidate_page', ['1'])[0]
+    def positive(name, fallback=''):
+        val=fields.get(name,[fallback])[0]
+        return val if val.isascii() and val.isdigit() and len(val)<=7 and int(val)>0 else fallback
     return {
+        'bank_page': positive('bank_page','1'),
+        'home_page': positive('home_page','1'),
+        'sort': fields.get('sort',['distance'])[0] if fields.get('sort',['distance'])[0] in ('distance','name','farthest') else 'distance',
+        'year_min':positive('year_min'), 'year_max':positive('year_max'),
+        'price_min':positive('price_min'), 'price_max':positive('price_max'),
         'candidate_page': page if page.isascii() and page.isdigit() and len(page) <= 7 and int(page) > 0 else '1',
         'community': community if community.isascii() and community.isdigit() and len(community) <= 18 else '',
         'kind': kind if kind in PLACE_TYPES else 'all',
     }
+
+
+
+def numeric_home_value(value, field):
+    # Only unambiguous supplied values; unknown, ranges and unrelated units are excluded.
+    if not value:
+        return None
+    value = value.strip().replace(',', '').replace('，','')
+    if field == 'built_year':
+        match = re.fullmatch(r'([12][0-9]{3})年?', value)
+    else:
+        match = re.fullmatch(r'([0-9]+(?:\.[0-9]{1,2})?)\s*元/(?:平方米|㎡|m²)(?:[（(][^）)]{1,80}[）)])?', value)
+    return float(match.group(1)) if match else None
+
+
+def home_matches(row, filters):
+    for field, prefix in (('built_year','year'),('avg_price','price')):
+        low, high = filters.get(prefix+'_min',''),filters.get(prefix+'_max','')
+        if low or high:
+            n=numeric_home_value(row[field],field)
+            if n is None or (low and n<float(low)) or (high and n>float(high)):
+                return False
+    return True
+
+
+def pager(filters, radius, community, key, total, size, anchor):
+    pages=max(1,(total+size-1)//size)
+    current=min(pages,max(1,int(filters.get(key,'1'))))
+    def link(page,text):
+        q=dict(filters,community=str(community),radius=radius);q[key]=str(page)
+        return f'<a href="/?{escape(urlencode(q),quote=True)}#{anchor}">{text}</a>'
+    nav=(f'<div class="list-pager">{link(current-1,"上一页") if current>1 else "上一页"}'
+         f'<span>第 {current} / {pages} 页 · 共 {total} 条</span>{link(current+1,"下一页") if current<pages else "下一页"}</div>')
+    return (current-1)*size, nav
 
 
 def location_diagram(community, rows, radius):
@@ -375,6 +417,18 @@ def pilot_page(db, token, radius, notice, is_admin, filters, map_config=None):
     hidden = form_fields(token, radius, {'community': community['id'], 'kind': kind})
     nearby_homes = [row for row in communities if row['id'] != community['id'] and distance_m((community['longitude'],community['latitude']),(row['longitude'],row['latitude'])) <= radius]
     rows = [row for row in nearby_banks(db, community['id'], radius) if kind == 'all' or row['kind'] == kind]
+    order=filters.get('sort','distance')
+    if order=='name': rows.sort(key=lambda r:(r['name'],r['id']))
+    elif order=='farthest': rows.sort(key=lambda r:(-r['distance_m'],r['id']))
+    offset, bank_nav=pager(filters,radius,community['id'],'bank_page',len(rows),10,'saved-places')
+    page_rows=rows[offset:offset+10]
+    home_rows=[row for row in communities if home_matches(row,filters)]
+    home_rows.sort(key=lambda row:(row["name"],row["id"]))
+    home_offset, home_nav=pager(filters,radius,community['id'],'home_page',len(home_rows),10,'home-directory')
+    homes=''.join(f'<li><strong>{escape(row["name"])}</strong><p>{escape(row["address"])}</p><ul>{place_detail_html(row,COMMUNITY_FIELDS)}</ul><a href="/?{escape(urlencode(dict(community=row["id"], radius=radius, kind=kind)),quote=True)}#query">查询此小区周边</a></li>' for row in home_rows[home_offset:home_offset+10])
+    home_fields=''.join(f'<label>{label}<input type="number" min="1" max="9999999" name="{field}" value="{escape(filters.get(field,""),quote=True)}" placeholder="不限"></label>' for field,label in (('year_min','最早建成年代'),('year_max','最晚建成年代'),('price_min','最低均价（元/㎡）'),('price_max','最高均价（元/㎡）')))
+    home_directory=(f'<section class="surface" id="home-directory"><h2>小区资料查询</h2><p>筛选已入库小区；仅比较明确的年份与元/㎡数值；年份或价格上下限颠倒时没有匹配。未知资料不计入数值筛选，价格不代表当前成交价。</p><form method="get" action="/#home-directory" class="home-filters"><input type="hidden" name="community" value="{community["id"]}"><input type="hidden" name="radius" value="{radius}"><input type="hidden" name="kind" value="{kind}">{home_fields}<button>筛选小区</button><a href="/?community={community["id"]}&amp;radius={radius}&amp;kind={kind}#home-directory">清除筛选</a></form>{home_nav}<ol class="home-results">{homes or "<li>没有符合筛选条件的小区；资料未知不等于零。</li>"}</ol>{home_nav}</section>')
+    sort_options=''.join(f'<option value="{value}"{" selected" if value==order else ""}>{label}</option>' for value,label in (('distance','距离从近到远'),('farthest','距离从远到近'),('name','名称排序')))
     counts = {place_kind: sum(row['kind'] == place_kind for row in rows) for place_kind in ('bank', 'atm')}
     scale = max(1, *counts.values())
     chart = ''.join(
@@ -411,7 +465,7 @@ def pilot_page(db, token, radius, notice, is_admin, filters, map_config=None):
         + f'<details><summary>报告疑似停业</summary><form method="post" action="/facility-feedback">{hidden}'
         f'<input type="hidden" name="place_id" value="{row["id"]}"><input type="hidden" name="feedback_kind" value="closure">'
         '<label>停业依据<input name="description" maxlength="200" required></label><button>提交停业反馈</button></form></details></li>'
-        for number, row in enumerate(rows, 1)
+        for number, row in enumerate(page_rows, offset+1)
     )
     message = f'<p class="notice" role="status">{escape(notice)}</p>' if notice else ''
     if is_admin:
@@ -451,13 +505,14 @@ def pilot_page(db, token, radius, notice, is_admin, filters, map_config=None):
 <section class="hero"><div class="hero-copy"><div class="eyebrow">A LITTLE CLOSER TO YOUR NEIGHBORHOOD</div><h2>熟悉一座城，<br>从<em>身边的每一处</em>开始。</h2><p>发现小区附近的银行与 ATM，让每次出发都有据可依。</p><a class="hero-link" href="#query">探索我的周边 {icon('arrow')}</a></div>{CITY_ART}</section>
 {message}
 <section class="surface" id="query"><div class="query-header"><h2 class="section-label">{icon('search')} 发现附近</h2><span class="subtle-label">选择一个小区，开启周边探索</span></div>
-<form class="filters" method="get" action="/"><label>所在小区<select name="community">{community_options}</select></label><label>探索范围<select name="radius">{options}</select></label><label>设施类型<select name="kind">{kind_options}</select></label><button>{icon('search')}查已入库地点</button></form><p class="query-help">试点样本按学校面历史参考点（WGS84 114.210700, 22.687940）选取，参考点不是校门；筛选距离按所选小区代表点计算。</p>{'<p class="query-help">想看更多地点？请在下方地图点击「查银行」或「查小区」。高德实时结果可翻页，仅临时显示。</p>' if map_config else ''}</section>
+<form class="filters" method="get" action="/"><label>所在小区<select name="community">{community_options}</select></label><label>探索范围<select name="radius">{options}</select></label><label>设施类型<select name="kind">{kind_options}</select></label><label>排序<select name="sort">{sort_options}</select></label><button>{icon('search')}查已入库地点</button></form><p class="query-help">试点样本按学校面历史参考点（WGS84 114.210700, 22.687940）选取，参考点不是校门；筛选距离按所选小区代表点计算。</p>{'<p class="query-help">想看更多地点？请在下方地图点击「查银行」或「查小区」。高德实时结果可翻页，仅临时显示。</p>' if map_config else ''}</section>
 <section class="surface"><details><summary>所选小区资料 · {escape(community['name'])}</summary><ul>{place_detail_html(community, COMMUNITY_FIELDS)}</ul><p>资料来自对应地点来源；未知值不等于零，不代表实地核验。</p></details></section>
 <section class="query-stats" aria-label="当前查询统计"><div><strong>当前结果 · {len(rows)} 处</strong><p>试点库现有 {inventory.get('community', 0)} 个小区、{inventory.get('bank', 0)} 家银行、{inventory.get('atm', 0)} 台 ATM；尚未覆盖周边全部地点。当前结果随小区、范围和类型筛选变化。</p></div><div class="stat-bars">{chart}</div></section>
-<div class="query-layout"><div class="map-panel"><div class="panel-heading"><h3 class="section-label">{icon('compass')} 周边分布</h3><small>{"高德地图 · 参考点" if map_config else "相对位置示意"}</small></div><div class="map-shell"><span class="map-label">{escape(community['name'])} · {radius:,} m</span>{map_widget(community, rows, radius, map_config, location_diagram(community, rows, radius), school, nearby_homes)}</div><div class="map-legend"><span><i class="legend-dot" style="background:#7da58c"></i>所选小区</span><span><i class="legend-dot" style="background:#8871cd"></i>银行网点</span><span><i class="legend-dot" style="background:#c99c5d"></i>ATM</span></div></div>
-<section id="amap-live-results" hidden><h3>高德实时结果 <span id="amap-live-count" class="count"></span></h3><p>学校周边 3 公里 · 仅本次搜索显示的候选</p><div id="amap-live-pager" hidden><button type="button" id="amap-prev-page">上一页</button><span id="amap-page-label"></span><button type="button" id="amap-next-page">下一页</button></div></section></div><section class="saved-places" aria-label="已入库地点"><div class="panel-heading"><h3>已入库样本 <span class="count">{len(rows):02d}</span></h3><small>按直线距离排序</small></div>
+<div class="query-layout"><div class="map-panel"><div class="panel-heading"><h3 class="section-label">{icon('compass')} 周边分布</h3><small>{"高德地图 · 参考点" if map_config else "相对位置示意"}</small></div><div class="map-shell"><span class="map-label">{escape(community['name'])} · {radius:,} m</span>{map_widget(community, page_rows, radius, map_config, location_diagram(community, page_rows, radius), school, nearby_homes)}</div><div class="map-legend"><span><i class="legend-dot" style="background:#7da58c"></i>所选小区</span><span><i class="legend-dot" style="background:#8871cd"></i>银行网点</span><span><i class="legend-dot" style="background:#c99c5d"></i>ATM</span></div></div>
+<section id="amap-live-results" hidden><h3>高德实时结果 <span id="amap-live-count" class="count"></span></h3><p>学校周边 3 公里 · 仅本次搜索显示的候选</p><div id="amap-live-pager" hidden><button type="button" id="amap-prev-page">上一页</button><span id="amap-page-label"></span><button type="button" id="amap-next-page">下一页</button></div></section></div><section class="saved-places" id="saved-places" aria-label="已入库地点"><div class="panel-heading"><h3>已入库样本 <span class="count">{len(rows):02d}</span></h3><small>地图银行标记与当前页同步；统计覆盖全部匹配结果</small></div>{bank_nav}
 {('<ul class="results-list">' + results + '</ul>') if results else '<div class="empty">' + icon('search') + '<strong>附近还没有匹配的样本</strong><p>试试扩大探索范围，或选择其他设施类型。</p></div>'}
-</section><div class="query-footnote"><p>中信银行网点和中国银行 ATM 分别使用港中大（深圳）下园、上园的区域代表点。距离为估算，具体入口和开放情况待核实；位置示意图不含道路。</p><p>坐标数据 © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors（ODbL）</a></p></div>
+{bank_nav}</section><div class="query-footnote"><p>中信银行网点和中国银行 ATM 分别使用港中大（深圳）下园、上园的区域代表点。距离为估算，具体入口和开放情况待核实；位置示意图不含道路。</p><p>坐标数据 © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors（ODbL）</a></p></div>
+{home_directory}
 <section class="surface" id="review"><div class="review-heading"><div><h2 class="section-label">{icon('edit')} 一起，让信息更准确</h2><p>发现地址有误？在地点卡片中提交纠错，审核结果会显示在这里。</p></div>{'<a class="hero-link" href="#import-panel">导入地点 →</a>' if is_admin else ''}</div><div class="review-body"><div class="admin-box" id="admin"><h3>管理工作台</h3>{admin_panel}</div><div class="history-box"><h3>反馈动态</h3>{correction_history(db, hidden, can_review=is_admin)}</div></div></section>{import_panel(hidden) if is_admin else ''}
 {facility_feedback_panel(db, hidden, community, is_admin)}
 {verification_panel}
@@ -631,7 +686,7 @@ class DemoHandler(BaseHTTPRequestHandler):
         fields = parse_qs(urlsplit(self.path).query)
         radius = parse_radius(fields.get('radius', ['3000' if self.server.pilot else ''])[0])
         notice = NOTICES.get(fields.get('notice', [''])[0], '')
-        if self.server.pilot and 'radius' in fields and 'community' in fields and 'notice' not in fields and 'candidate_page' not in fields:
+        if self.server.pilot and 'radius' in fields and 'community' in fields and 'notice' not in fields and not any(key in fields for key in ('candidate_page','bank_page','home_page','price_min','price_max','year_min','year_max')):
             selected = pilot_filters(fields)['community']
             if selected:
                 record_query_interest(self.server.db, int(selected))
