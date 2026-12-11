@@ -45,19 +45,26 @@ def proxy_response(request_path, config):
         return body, content_type
 
 
-def map_widget(community, rows, radius, config, fallback, school=None):
+def map_widget(community, rows, radius, config, fallback, school=None, nearby_homes=()):
     if not config:
         return '<p class="map-status">未配置在线地图，当前显示位置示意图。</p>' + fallback
     if not config.get('web_key'):
         return '<p class="map-status">在线地图还缺少高德 Web 服务 Key。请运行「配置地图.cmd」补填后重新启动。</p>' + fallback
     points = [dict(id=community['id'], name=community['name'], kind='community',
-                   position=[community['longitude'], community['latitude']])]
+                   address=community['address'], position=[community['longitude'], community['latitude']])]
     points += [dict(id=row['id'], name=row['name'], kind=row['kind'],
-                    position=[row['longitude'], row['latitude']]) for row in rows]
+                    address=row['address'], position=[row['longitude'], row['latitude']]) for row in rows]
+    points += [dict(id=row['id'], name=row['name'], kind='community', address=row['address'],
+                    position=[row['longitude'], row['latitude']]) for row in nearby_homes]
     data = json.dumps(dict(key=config['js_key'], points=points, radius=radius, school=school), ensure_ascii=True).replace('<', '\\u003c')
     return '''<div id="live-map" aria-label="周边高德地图" style="height:360px;width:100%"></div>
 <p id="map-status" class="map-status" role="status">正在加载高德地图…</p>
-<button type="button" id="map-reset" hidden>查看全部地点</button>
+<div id="map-tools" hidden>
+<button type="button" id="map-reset">重置地图</button>
+<label>入库图层 <select id="map-layer"><option value="default">当前查询</option><option value="all">银行和小区</option><option value="bank">仅银行和 ATM</option><option value="community">仅小区</option></select></label>
+<button type="button" id="map-box">框选地点</button><button type="button" id="map-box-clear">清除框选</button>
+<p id="map-box-status" role="status">图层和框选只作用于当前查询范围内的入库标记，不改变地点列表；高德临时候选独立显示。</p><ul id="map-box-list"></ul>
+</div>
 <div id="amap-live-search" hidden>
 <h4>高德实时查找</h4>
 <p>按学校周边 3 公里临时查看高德地点。结果由高德直接显示，不计入邻境已入库数量。</p>
@@ -124,16 +131,32 @@ def map_widget(community, rows, radius, config, fallback, school=None):
         strokeColor:'#8871cd', strokeWeight:1, fillColor:'#8871cd', fillOpacity:0.08});
       map.add(circle);
       const markers = [];
+      const info = new AMap.InfoWindow({offset:new AMap.Pixel(0,-18)});
+      function showInfo(point, index) {
+        const panel = document.createElement('div');
+        const title = document.createElement('strong'); title.textContent = point.name;
+        const address = document.createElement('p'); address.textContent = point.address || '地址未知';
+        const note = document.createElement('small'); note.textContent = '已入库参考点 · 入口待核对';
+        panel.append(title,address,note);
+        const card = document.getElementById('place-' + point.id);
+        if (card) {
+          const button = document.createElement('button'); button.type='button'; button.textContent='查看地点卡片';
+          button.onclick = () => {location.hash=card.id; card.focus({preventScroll:true});}; panel.append(button);
+        } else if (point.kind === 'community') {
+          const link = document.createElement('a'); link.textContent='查询该小区周边';
+          link.href='/?'+new URLSearchParams({community:String(point.id),radius:String(data.radius),kind:'all'}); panel.append(link);
+        }
+        info.setContent(panel); info.open(map,positions[index]);
+      }
       data.points.forEach((point, i) => {
         const content = document.createElement('button');
         content.type = 'button';
         content.className = 'live-pin ' + point.kind;
-        content.textContent = i === 0 ? '家' : String(i);
+        content.textContent = point.kind === 'community' ? (i === 0 ? '家' : '区') : String(i);
         content.setAttribute('aria-label', '查看 ' + point.name);
         const marker = new AMap.Marker({position:positions[i], content:content, anchor:'center', title:point.name});
         marker.on('click', () => {
-          const card = document.getElementById('place-' + point.id);
-          if (card) { location.hash = card.id; card.focus({preventScroll:true}); }
+          showInfo(point,i);
           status.textContent = point.name + ' · 区域参考点，具体入口待核实';
         });
         map.add(marker); markers.push(marker);
@@ -145,12 +168,58 @@ def map_widget(community, rows, radius, config, fallback, school=None):
             map.setZoomAndCenter(16, positions[i]);
             document.getElementById('live-map').scrollIntoView({block:'center'});
             status.textContent = point.name + ' · 区域参考点，具体入口待核实';
+            showInfo(point,i);
           };
           card.appendChild(locate);
         }
       });
       const reset = document.getElementById('map-reset');
-      reset.onclick = () => map.setFitView([circle, ...markers], false, [35,35,35,35]);
+      const layer = document.getElementById('map-layer');
+      const boxStatus = document.getElementById('map-box-status');
+      const boxList = document.getElementById('map-box-list');
+      let tool = null, selectedBounds = null, loadingTool = false;
+      function visible(point,i) {
+        return layer.value === 'all' || (layer.value === 'bank' && point.kind !== 'community') ||
+          (layer.value === 'community' && point.kind === 'community') ||
+          (layer.value === 'default' && (i === 0 || point.kind !== 'community'));
+      }
+      function matchingBox() {
+        boxList.replaceChildren();
+        if (!selectedBounds) return;
+        const selected = data.points.map((point,i)=>({point,i})).filter(({point,i})=>visible(point,i) && selectedBounds.contains(new AMap.LngLat(...positions[i])));
+        boxStatus.textContent = '框选命中已入库地点 '+selected.length+' 处（当前图层）';
+        selected.forEach(({point,i})=>{
+          const entry=document.createElement('li'), button=document.createElement('button');
+          button.type='button'; button.textContent=point.name; button.onclick=()=>showInfo(point,i); entry.append(button); boxList.append(entry);
+        });
+      }
+      function setLayer() {
+        markers.forEach((marker,i)=>{if(visible(data.points[i],i)) marker.show(); else marker.hide();});
+        info.close(); matchingBox();
+      }
+      function clearBox() {
+        if(tool) tool.close(true); selectedBounds=null; boxList.replaceChildren();
+        boxStatus.textContent='图层和框选只作用于当前查询范围内的入库标记，不改变地点列表；高德临时候选独立显示。';
+      }
+      layer.onchange = setLayer;
+      document.getElementById('map-box-clear').onclick = clearBox;
+      document.getElementById('map-box').onclick = () => {
+        if (loadingTool) return;
+        function draw() {clearBox(); tool.rectangle({strokeColor:'#705bae',fillColor:'#8871cd',fillOpacity:.12}); boxStatus.textContent='在地图上按住鼠标拖出矩形。';}
+        if(tool) {draw(); return;}
+        loadingTool=true; boxStatus.textContent='正在加载框选工具…';
+        const toolTimeout=setTimeout(()=>{if(loadingTool){loadingTool=false; boxStatus.textContent='框选工具加载超时，可稍后重试。';}},10000);
+        AMap.plugin(['AMap.MouseTool'],()=>{
+          clearTimeout(toolTimeout);
+          if(!loadingTool || tool) return;
+          loadingTool=false;
+          tool=new AMap.MouseTool(map);
+          tool.on('draw', event=>{selectedBounds=event.obj.getBounds(); tool.close(false); matchingBox();});
+          draw();
+        });
+      };
+      reset.onclick = () => {clearBox(); layer.value='default'; setLayer(); map.setFitView([circle, ...markers.filter((_,i)=>visible(data.points[i],i))], false, [35,35,35,35]);};
+      setLayer();
       if (hasSchool) {
         const livePanel = document.getElementById('amap-live-search');
         const searchStatus = document.getElementById('amap-search-status');
@@ -243,7 +312,7 @@ def map_widget(community, rows, radius, config, fallback, school=None):
         if (finished) return;
         finished = true; clearTimeout(timer);
         status.textContent = '地图已加载 · 可拖动、滚轮缩放；点编号查看详情。位置为区域参考点。';
-        reset.hidden = false;
+        document.getElementById('map-tools').hidden = false;
       });
       reset.onclick();
     } catch (error) { fail('地图或坐标转换失败' + (error.message.startsWith('conversion:') ? '（' + error.message.slice(11) + '）' : '') + '，请检查配置与服务权限'); }

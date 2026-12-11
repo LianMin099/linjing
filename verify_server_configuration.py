@@ -84,6 +84,8 @@ def check_mode(trust_proxy):
             assert (folder/'data/review.sqlite').exists()
             status, _, html = request('GET', '/')
             assert status == 200 and '当前结果 · 3 处' in html
+            assert 'id="map-layer"' in html and 'id="map-box"' in html and 'new AMap.InfoWindow' in html
+            assert 'AMap.MouseTool' in html and '仅小区' in html
             token = re.search(r'name="token" value="([^"]+)"', html).group(1)
             fields = {'token': token, 'code': password, 'radius': 3000}
             assert request('POST', '/login', fields, origin='https://other.example.test')[0] == 403

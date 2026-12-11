@@ -96,3 +96,7 @@ PILOT_CSS += """
 @media(max-width:1150px){.saved-places .results-list{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:680px){.saved-places .results-list{grid-template-columns:minmax(0,1fr)}.saved-places{margin-top:20px}.query-layout>#amap-live-results #amap-search-results{max-height:360px;flex:auto}}
 """
+
+PILOT_CSS += """
+#map-tools{padding:12px;background:white;display:flex;flex-wrap:wrap;gap:8px;align-items:center}#map-tools[hidden]{display:none}#map-tools button,#map-tools select{padding:7px 10px;background:#eeebfa;color:#594891;border:1px solid #e6dff4;border-radius:8px;font-size:12px}#map-tools label{display:flex;align-items:center;gap:6px;font-size:12px}#map-tools p,#map-tools ul{width:100%;margin:0;color:#706b81;font-size:12px}#map-box-list{max-height:140px;overflow:auto}#map-reset{margin:0}
+"""
