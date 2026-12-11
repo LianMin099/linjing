@@ -23,11 +23,12 @@ from ui_assets import PILOT_CSS, CITY_ART, icon
 from demo_workflow import seed_demo
 from collection_jobs import (create_file_job, create_upload_job, ensure_tables,
                              review_candidate, run_due_jobs, run_job, enqueue_osm,
-                             recover_osm, claim_osm, finish_osm)
+                             recover_osm, claim_osm, finish_osm, priority_due_regions, enqueue_priority_osm)
 from linjing_db import (connect, ensure_verification_table, ensure_query_interest_table,
                         latest_verifications, nearby_banks, nearby_communities, priority_queue,
                         record_query_interest, record_verification, review_correction,
-                        submit_address_correction, ensure_place_details, BANK_FIELDS, COMMUNITY_FIELDS)
+                        submit_address_correction, ensure_place_details, BANK_FIELDS, COMMUNITY_FIELDS,
+                        ensure_feedback_table, submit_facility_feedback, resolve_facility_feedback)
 
 
 RADII = (100, 300, 1000, 3000)
@@ -41,7 +42,7 @@ NOTICES = {'submitted': '建议已提交。审核通过前，查询仍显示原�
            'pilot-only': '管理员登录在真实地点查询页，请运行「打开真实地点查询.cmd」。'}
 ADMIN_COOKIE = 'linjing_admin'
 PLACE_TYPES = {'all': '银行和 ATM', 'bank': '仅银行网点', 'atm': '仅 ATM'}
-FORM_PATHS = ('/correction', '/review', '/login', '/logout', '/import', '/verify', '/candidate', '/retry', '/collect-osm')
+FORM_PATHS = ('/correction', '/review', '/login', '/logout', '/import', '/verify', '/candidate', '/retry', '/collect-osm', '/facility-feedback', '/facility-review', '/collect-region', '/collect-priority')
 MAX_IMPORT_BYTES = 65536
 
 
@@ -278,14 +279,15 @@ def collection_panel(db, hidden, filters=None, radius=3000):
                   (page_link(current - 1, '上一页') if current > 1 else '上一页') + ' &nbsp; ' +
                   (page_link(current + 1, '下一页') if current < pages else '下一页') + '</p>')
     page_field = f'<input type="hidden" name="candidate_page" value="{current}">'
-    jobs = db.execute('SELECT * FROM collection_jobs ORDER BY id DESC LIMIT 15').fetchall()
+    jobs = db.execute('''SELECT j.*, p.name AS target_name FROM collection_jobs j
+                         LEFT JOIN places p ON p.id=j.target_community_id ORDER BY j.id DESC LIMIT 15''').fetchall()
     candidates = db.execute('''SELECT c.*, j.source_type FROM collection_candidates c
         JOIN collection_jobs j ON j.id=c.job_id WHERE c.status='pending'
         ORDER BY c.id DESC LIMIT ? OFFSET ?''', (page_size, offset)).fetchall()
     state = {'pending': '待采集', 'running': '执行中', 'success': '成功', 'failed': '失败'}
     job_rows = ''.join(
         '<li><strong>任务 {} · {}</strong> · {} · 开始 {} · 结束 {} · 新候选 {}{}{}</li>'.format(
-            job['id'], 'OSM 外部采集' if job['provider']=='osm' else '本机文件' if job['source_type'] == 'local_json' else '手动上传',
+            job['id'], ('OSM 外部采集 · ' + escape(job['target_name'] or '校园全域')) if job['provider']=='osm' else '本机文件' if job['source_type'] == 'local_json' else '手动上传',
             state[job['status']], escape(job['started_at'] or '未开始'),
             escape(job['finished_at'] or '未结束'), job['candidate_count'],
             ' · 原因：' + escape(job['error']) if job['error'] else '',
@@ -320,6 +322,39 @@ def collection_panel(db, hidden, filters=None, radius=3000):
             '<h3>任务记录</h3><ol>' + (job_rows or '<li>暂无任务</li>') + '</ol>'
             '<h3>待审核候选</h3>' + navigation + f'<ol start="{offset + 1}">' + (''.join(candidate_rows) or '<li>暂无候选</li>') + '</ol>' + navigation + '</section>')
 
+
+
+
+def facility_feedback_panel(db, hidden, community, is_admin):
+    rows = db.execute("""SELECT f.*, c.name AS community_name, p.name AS place_name
+        FROM facility_feedback f JOIN places c ON c.id=f.community_id
+        LEFT JOIN places p ON p.id=f.place_id ORDER BY (f.status='pending') DESC,f.id DESC LIMIT 50""").fetchall()
+    pending = db.execute("SELECT COUNT(*) FROM facility_feedback WHERE status='pending'").fetchone()[0]
+    items = []
+    for row in rows:
+        # Do not display visitor free text publicly; avoid accidental personal information disclosure.
+        status = {'pending':'待处理','resolved':'已处理','rejected':'已驳回'}[row['status']]
+        item = (f'<li><strong>反馈 {row["id"]} · {"缺少银行/ATM" if row["kind"]=="missing" else "疑似停业"}</strong>'
+                f' · {escape(row["community_name"])} · {escape(row["place_name"] or "") } · {status}')
+        if is_admin:
+            item += f'<p>{escape(row["description"])}</p>'
+            if row['status'] == 'pending':
+                item += (f'<form method="post" action="/collect-region">{hidden}'
+                         f'<input type="hidden" name="target_id" value="{row["community_id"]}"><button>采集反馈区域</button></form>'
+                         f'<form method="post" action="/facility-review">{hidden}'
+                         f'<input type="hidden" name="feedback_id" value="{row["id"]}">'
+                         '<label>处理结论<input name="resolution" maxlength="200" required></label>'
+                         '<button name="decision" value="resolved">标记已处理</button><button name="decision" value="rejected">驳回</button></form>')
+            elif row['resolution']:
+                item += f'<p>处理结论：{escape(row["resolution"])}</p>'
+        items.append(item + '</li>')
+    return (f'<section class="surface" id="facility-feedback"><h2>补充与停业反馈</h2>'
+            f'<p>当前小区：{escape(community["name"])}。找不到网点？提交地点名称或位置线索；请勿填写个人联系方式。管理员核实前不新增或下架地点。</p>'
+            f'<form method="post" action="/facility-feedback">{hidden}'
+            '<input type="hidden" name="feedback_kind" value="missing">'
+            '<label>缺少的银行或 ATM<textarea name="description" maxlength="200" required placeholder="网点名称、道路或附近地标"></textarea></label>'
+            '<button>提交新增网点线索</button></form>'
+            f'<h3>补充反馈 · 待处理 {pending} 条</h3><ol>' + (''.join(items) or '<li>暂无反馈</li>') + '</ol></section>')
 
 
 def pilot_page(db, token, radius, notice, is_admin, filters, map_config=None):
@@ -371,7 +406,10 @@ def pilot_page(db, token, radius, notice, is_admin, filters, map_config=None):
         f'<input type="hidden" name="place_id" value="{row["id"]}">'
         '<label>建议地址 <input name="address" maxlength="100" required></label> '
         '<label>依据 <input name="reason" maxlength="200" required></label> '
-        '<button>提交纠错</button></form></details></li>'
+        '<button>提交纠错</button></form></details>'
+        + f'<details><summary>报告疑似停业</summary><form method="post" action="/facility-feedback">{hidden}'
+        f'<input type="hidden" name="place_id" value="{row["id"]}"><input type="hidden" name="feedback_kind" value="closure">'
+        '<label>停业依据<input name="description" maxlength="200" required></label><button>提交停业反馈</button></form></details></li>'
         for number, row in enumerate(rows, 1)
     )
     message = f'<p class="notice" role="status">{escape(notice)}</p>' if notice else ''
@@ -386,10 +424,10 @@ def pilot_page(db, token, radius, notice, is_admin, filters, map_config=None):
     verification_panel = ''
     priority_panel = ''
     if is_admin:
-        queue = priority_queue(db)
-        items = ''.join(f'<li><strong>{index}. {escape(item["name"])}</strong><span>查询请求 {item["searches"]} 次 · 周边待资料核对 {item["unverified"]} 处</span></li>'
+        queue = priority_due_regions(db)
+        items = ''.join(f'<li><strong>{index}. {escape(item["name"])}</strong><span>查询请求 {item["searches"]} 次 · 周边待资料核对 {item["unverified"]} 处 · 待处理反馈 {item["feedback"]} · 优先分 {item["score"]} · 建议间隔 {item["interval"]//60} 小时 · {"已到期" if item["due"] else "未到期"}</span><form method="post" action="/collect-region">{hidden}<input type="hidden" name="target_id" value="{item["id"]}"><button>采集此小区 1 公里</button></form></li>'
                         for index, item in enumerate(queue, 1))
-        priority_panel = '<section class="surface priority-panel"><h2>优先核验队列</h2><p>查询请求越多、周边待资料核对设施越多，越靠前；刷新也会计数。仅供人工安排，不会自动更改地点。</p><ol>' + items + '</ol></section>'
+        priority_panel = '<section class="surface priority-panel"><h2>优先核验队列</h2><p>优先分 = 查询次数×2 + 待核对设施数 + 待处理反馈×5。管理员可选择优先区域发起 1 公里采集，仍仅保留学校 3 公里内候选，五分钟全局限频；建议间隔按反馈和热度缩短。只在管理员发起时调用，不自动改地点。</p>' + f'<form method="post" action="/collect-priority">{hidden}<button>按热点自动选择到期区域采集</button></form><ol>' + items + '</ol></section>'
         place_options = ''.join(
             f'<option value="{p["id"]}">{escape(p["name"])} · 版本 {p["version"]}</option>'
             for p in db.execute('SELECT id, name, version FROM places ORDER BY id'))
@@ -420,6 +458,7 @@ def pilot_page(db, token, radius, notice, is_admin, filters, map_config=None):
 {('<ul class="results-list">' + results + '</ul>') if results else '<div class="empty">' + icon('search') + '<strong>附近还没有匹配的样本</strong><p>试试扩大探索范围，或选择其他设施类型。</p></div>'}
 </section><div class="query-footnote"><p>中信银行网点和中国银行 ATM 分别使用港中大（深圳）下园、上园的区域代表点。距离为估算，具体入口和开放情况待核实；位置示意图不含道路。</p><p>坐标数据 © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors（ODbL）</a></p></div>
 <section class="surface" id="review"><div class="review-heading"><div><h2 class="section-label">{icon('edit')} 一起，让信息更准确</h2><p>发现地址有误？在地点卡片中提交纠错，审核结果会显示在这里。</p></div>{'<a class="hero-link" href="#import-panel">导入地点 →</a>' if is_admin else ''}</div><div class="review-body"><div class="admin-box" id="admin"><h3>管理工作台</h3>{admin_panel}</div><div class="history-box"><h3>反馈动态</h3>{correction_history(db, hidden, can_review=is_admin)}</div></div></section>{import_panel(hidden) if is_admin else ''}
+{facility_feedback_panel(db, hidden, community, is_admin)}
 {verification_panel}
 {collection_panel(db, hidden, dict(filters, community=str(community['id'])), radius) if is_admin else ''}
 {priority_panel}
@@ -453,7 +492,11 @@ class LocalDemoServer(HTTPServer):
         if job is not None:
             from collect_osm import fetch
             self.osm_job = job
-            self.osm_future = self.osm_pool.submit(fetch, self.school_reference)
+            target_row = self.db.execute("""SELECT p.longitude,p.latitude FROM collection_jobs j
+                JOIN places p ON p.id=j.target_community_id WHERE j.id=?""", (job,)).fetchone()
+            target = dict(target_row) if target_row else None
+            self.osm_future = self.osm_pool.submit(fetch, self.school_reference, target)
+
 
 
 class DemoHandler(BaseHTTPRequestHandler):
@@ -575,7 +618,7 @@ class DemoHandler(BaseHTTPRequestHandler):
             self.serve_map_proxy()
             return
         if path in FORM_PATHS:
-            notice = 'pilot-only' if path in ('/login', '/logout', '/import', '/verify', '/candidate', '/retry', '/collect-osm') and not self.server.pilot else 'open-home'
+            notice = 'pilot-only' if path in ('/login', '/logout', '/import', '/verify', '/candidate', '/retry', '/collect-osm', '/facility-feedback', '/facility-review', '/collect-region', '/collect-priority') and not self.server.pilot else 'open-home'
             self.send_response(303)
             self.send_header('Location', '/?notice=' + notice)
             self.send_header('Cache-Control', 'no-store')
@@ -604,7 +647,7 @@ class DemoHandler(BaseHTTPRequestHandler):
             if len(origins) != 1 or origins[0].lower() not in self.allowed_origins():
                 self.send_error(403)
                 return
-        if self.path in ('/import', '/verify', '/candidate', '/retry', '/collect-osm') and not self.is_admin():
+        if self.path in ('/import', '/verify', '/candidate', '/retry', '/collect-osm', '/facility-review', '/collect-region', '/collect-priority') and not self.is_admin():
             self.send_error(403)
             return
         cookie = None
@@ -615,7 +658,7 @@ class DemoHandler(BaseHTTPRequestHandler):
             max_length = MAX_IMPORT_BYTES * 3 + 4096 if self.path == '/import' else 4096
             if not 0 < length <= max_length:
                 raise ValueError('表单内容超出限制。')
-            fields = parse_qs(self.rfile.read(length).decode('utf-8'), keep_blank_values=True, max_num_fields=8)
+            fields = parse_qs(self.rfile.read(length).decode('utf-8'), keep_blank_values=True, max_num_fields=9)
             token = fields.get('token', [''])[0]
             if not secrets.compare_digest(token.encode('utf-8'), self.server.token.encode('ascii')):
                 self.send_error(403)
@@ -655,6 +698,33 @@ class DemoHandler(BaseHTTPRequestHandler):
                 review_candidate(self.server.db, int(raw_id), decision == 'accept')
                 self.send_page(radius, notice='候选已' + ('确认入库或更新。' if decision == 'accept' else '驳回。'),
                                filters=filters)
+                return
+            if self.path == '/facility-feedback':
+                community = filters.get('community', '')
+                raw_place = fields.get('place_id', [''])[0]
+                if not community or (raw_place and (not raw_place.isascii() or not raw_place.isdigit() or len(raw_place)>18)):
+                    raise ValueError('请选择有效地点。')
+                submit_facility_feedback(self.server.db, int(community), fields.get('feedback_kind',[''])[0],
+                                         fields.get('description',[''])[0], int(raw_place) if raw_place else None)
+                self.send_page(radius, notice='反馈已进入管理员待处理队列，地点尚未改变。', filters=filters)
+                return
+            if self.path == '/facility-review':
+                raw_id = fields.get('feedback_id',[''])[0]
+                if not raw_id.isascii() or not raw_id.isdigit() or len(raw_id)>18:
+                    raise ValueError('反馈编号无效。')
+                resolve_facility_feedback(self.server.db, int(raw_id), fields.get('decision',[''])[0], fields.get('resolution',[''])[0])
+                self.send_page(radius, notice='反馈处理结论已保存。', filters=filters)
+                return
+            if self.path == '/collect-priority':
+                job_id, name = enqueue_priority_osm(self.server.db)
+                self.send_page(radius, notice=f'已按热度选择 {name}，区域任务 {job_id} 已排队。', filters=filters)
+                return
+            if self.path == '/collect-region':
+                raw_id = fields.get('target_id',[''])[0]
+                if not raw_id.isascii() or not raw_id.isdigit() or len(raw_id)>18:
+                    raise ValueError('采集区域无效。')
+                job_id = enqueue_osm(self.server.db, target_community_id=int(raw_id))
+                self.send_page(radius, notice=f'区域采集任务 {job_id} 已排队，请刷新查看。', filters=filters)
                 return
             if self.path == '/collect-osm':
                 job_id = enqueue_osm(self.server.db)
@@ -769,6 +839,7 @@ def start_server(pilot_db=None, open_browser=False, port=0, collection_file=None
         ensure_place_details(db)
         ensure_verification_table(db)
         ensure_query_interest_table(db)
+        ensure_feedback_table(db)
         ensure_tables(db)
         recover_osm(db)
         if collection_file is not None:

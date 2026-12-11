@@ -46,9 +46,12 @@ def ensure_tables(db):
     if 'provider' not in {r[1] for r in db.execute('PRAGMA table_info(collection_jobs)')}:
         with db:
             db.execute('ALTER TABLE collection_jobs ADD COLUMN provider TEXT')
+    if 'target_community_id' not in {r[1] for r in db.execute('PRAGMA table_info(collection_jobs)')}:
+        with db:
+            db.execute('ALTER TABLE collection_jobs ADD COLUMN target_community_id INTEGER REFERENCES places(id)')
 
 
-def enqueue_osm(db, retry_id=None):
+def enqueue_osm(db, retry_id=None, target_community_id=None):
     # Keep legacy source_type constraints; provider distinguishes external jobs.
     # At most one real query per five minutes, including failed queries.
     with db:
@@ -59,10 +62,36 @@ def enqueue_osm(db, retry_id=None):
         if latest and datetime.fromisoformat(latest) > datetime.now(timezone.utc) - timedelta(minutes=5):
             raise ValueError('OSM 采集间隔至少 5 分钟，请稍后再试。')
         if retry_id is not None:
-            if db.execute("SELECT 1 FROM collection_jobs WHERE id=? AND provider='osm' AND status='failed'", (retry_id,)).fetchone() is None:
+            prior = db.execute("SELECT target_community_id FROM collection_jobs WHERE id=? AND provider='osm' AND status='failed'", (retry_id,)).fetchone()
+            if prior is None:
                 raise ValueError('只能重试失败的 OSM 任务。')
-        job = db.execute("INSERT INTO collection_jobs(source_type,provider,status,created_at) VALUES ('upload','osm','pending',?)", (utc_now(),))
+            target_community_id = prior['target_community_id']
+        if target_community_id is not None and not db.execute("SELECT 1 FROM places WHERE id=? AND kind='community'", (target_community_id,)).fetchone():
+            raise ValueError('采集区域小区不存在。')
+        job = db.execute("INSERT INTO collection_jobs(source_type,provider,status,created_at,target_community_id) VALUES ('upload','osm','pending',?,?)", (utc_now(), target_community_id))
         return job.lastrowid
+
+
+
+def priority_due_regions(db):
+    """Rank regions by demand; suggested interval shortens with demand, no unsolicited network calls."""
+    from linjing_db import priority_queue
+    now = datetime.now(timezone.utc)
+    result = []
+    for region in priority_queue(db):
+        interval = 60 if region['feedback'] else 360 if region['searches'] >= 5 else 1440
+        last = db.execute("""SELECT MAX(started_at) FROM collection_jobs
+            WHERE provider='osm' AND target_community_id=?""", (region['id'],)).fetchone()[0]
+        due = not last or datetime.fromisoformat(last) <= now - timedelta(minutes=interval)
+        result.append(dict(region, interval=interval, due=due))
+    return result
+
+
+def enqueue_priority_osm(db):
+    for region in priority_due_regions(db):
+        if region['due']:
+            return enqueue_osm(db, target_community_id=region['id']), region['name']
+    raise ValueError('各小区尚未到建议更新间隔，请稍后再试。')
 
 
 def recover_osm(db):

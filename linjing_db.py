@@ -61,6 +61,7 @@ def connect(path):
         );
     ''')
     ensure_place_details(db)
+    ensure_feedback_table(db)
     return db
 
 
@@ -95,6 +96,52 @@ def ensure_query_interest_table(db):
     db.commit()
 
 
+
+def ensure_feedback_table(db):
+    db.execute("""CREATE TABLE IF NOT EXISTS facility_feedback (
+        id INTEGER PRIMARY KEY,
+        community_id INTEGER NOT NULL REFERENCES places(id),
+        place_id INTEGER REFERENCES places(id),
+        kind TEXT NOT NULL CHECK(kind IN ('missing', 'closure')),
+        description TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','resolved','rejected')),
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        reviewed_at TEXT,
+        resolution TEXT
+    )""")
+    db.commit()
+
+
+def submit_facility_feedback(db, community_id, kind, description, place_id=None):
+    description = ' '.join(description.split())
+    if kind not in ('missing', 'closure') or not 3 <= len(description) <= 200:
+        raise ValueError('请填写 3–200 字的具体地点和反馈依据。')
+    if not db.execute("SELECT 1 FROM places WHERE id=? AND kind='community'", (community_id,)).fetchone():
+        raise ValueError('请选择有效小区。')
+    if kind == 'closure':
+        if not db.execute("SELECT 1 FROM places WHERE id=? AND kind IN ('bank','atm')", (place_id,)).fetchone():
+            raise ValueError('请选择有效网点。')
+    else:
+        place_id = None
+    with db:
+        if db.execute("""SELECT 1 FROM facility_feedback WHERE community_id=? AND kind=? AND place_id IS ?
+                         AND description=? AND status='pending'""", (community_id, kind, place_id, description)).fetchone():
+            raise ValueError('相同反馈正在等待管理员处理。')
+        return db.execute("INSERT INTO facility_feedback(community_id,place_id,kind,description) VALUES (?,?,?,?)",
+                          (community_id, place_id, kind, description)).lastrowid
+
+
+def resolve_facility_feedback(db, feedback_id, decision, resolution):
+    resolution = ' '.join(resolution.split())
+    if decision not in ('resolved', 'rejected') or not 3 <= len(resolution) <= 200:
+        raise ValueError('请填写处理结论（3–200 字）。')
+    with db:
+        changed = db.execute("""UPDATE facility_feedback SET status=?,resolution=?,reviewed_at=CURRENT_TIMESTAMP
+                                WHERE id=? AND status='pending'""", (decision, resolution, feedback_id)).rowcount
+        if changed != 1:
+            raise ValueError('反馈不存在或已处理。')
+
+
 def record_query_interest(db, community_id):
     """只累计主动查询的地点编号，不保存访问者身份。"""
     if db.execute("SELECT 1 FROM places WHERE id = ? AND kind = 'community'", (community_id,)).fetchone() is None:
@@ -118,8 +165,9 @@ def priority_queue(db):
         nearby = nearby_banks(db, community['id'], 3000)
         unverified = sum(place['id'] not in checks or checks[place['id']]['result'] != 'source_checked'
                          for place in nearby)
-        rows.append({'name': community['name'], 'searches': searches,
-                     'unverified': unverified, 'score': searches * 2 + unverified})
+        feedback = db.execute("SELECT COUNT(*) FROM facility_feedback WHERE community_id=? AND status='pending'", (community['id'],)).fetchone()[0]
+        rows.append({'id': community['id'], 'name': community['name'], 'searches': searches,
+                     'feedback': feedback, 'unverified': unverified, 'score': searches * 2 + unverified + feedback * 5})
     return sorted(rows, key=lambda row: (-row['score'], row['name']))
 
 

@@ -35,6 +35,7 @@ def check_mode(trust_proxy):
                    LJ_AMAP_WEB_KEY='test-web-key-123456')
         starter = ('import demo_web, run_pilot; '
                    'demo_web.proxy_response = lambda path, config: (b"mock-map", "text/plain"); '
+                   'import collect_osm; collect_osm.fetch = lambda school,target=None: collect_osm.to_dataset({"elements":[{"type":"node","id":99999999,"lon":target["longitude"] if target else school["longitude"],"lat":target["latitude"] if target else school["latitude"],"tags":{"amenity":"bank","name":"Synthetic test bank"}}]},school,target); '
                    'run_pilot.main()')
         process = subprocess.Popen([sys.executable, '-B', '-c', starter, '--host', '0.0.0.0'], cwd=folder,
                                    env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -97,9 +98,38 @@ def check_mode(trust_proxy):
             ca, cb = ca.split(';', 1)[0], cb.split(';', 1)[0]
             for cookie in (ca, cb):
                 assert '优先核验队列' in request('GET', '/', cookie=cookie)[2]
+            # Feedback stays out of places; visitors cannot review or start upstream jobs.
+            from sqlite3 import connect
+            from contextlib import closing
+            with closing(connect(str(folder/'data/review.sqlite'))) as db:
+                cid = db.execute("SELECT id FROM places WHERE kind='community' ORDER BY id LIMIT 1").fetchone()[0]
+                bid = db.execute("SELECT id FROM places WHERE kind='bank' ORDER BY id LIMIT 1").fetchone()[0]
+            feedback = {'token':token,'radius':3000,'community':cid,'kind':'all',
+                        'feedback_kind':'missing','description':'测试新增网点线索'}
+            assert request('POST','/facility-feedback',feedback)[0] == 200
+            assert request('POST','/facility-feedback',feedback)[0] == 400
+            assert request('POST','/facility-feedback',dict(feedback,feedback_kind='closure',place_id=bid))[0] == 200
+            assert request('POST','/collect-priority',{'token':token})[0] == 403
+            assert request('POST','/facility-review',{'token':token,'feedback_id':1,'decision':'resolved','resolution':'测试结论'})[0] == 403
+            assert '测试新增网点线索' not in request('GET','/')[2]
+            assert '测试新增网点线索' in request('GET','/',cookie=ca)[2]
+            assert request('POST','/collect-priority',{'token':token,'radius':3000},cookie=ca)[0] == 200
+            import time
+            for _ in range(30):
+                time.sleep(.1)
+                request('GET','/',cookie=ca)
+                with closing(connect(str(folder/'data/review.sqlite'))) as db:
+                    job = db.execute("SELECT status,target_community_id,candidate_count FROM collection_jobs WHERE provider='osm'").fetchone()
+                    if job and job[0]=='success': break
+            assert job == ('success',cid,1), job
+            with closing(connect(str(folder/'data/review.sqlite'))) as db:
+                assert db.execute('SELECT COUNT(*) FROM places').fetchone()[0] == 9
+            assert request('POST','/collect-priority',{'token':token},cookie=ca)[0] == 400
+            assert request('POST','/facility-review',{'token':token,'feedback_id':1,'decision':'resolved','resolution':'测试已安排核对'},cookie=ca)[0] == 200
             assert request('POST', '/logout', {'token': token}, cookie=ca)[0] == 303
             assert '优先核验队列' not in request('GET', '/', cookie=ca)[2]
             assert '优先核验队列' in request('GET', '/', cookie=cb)[2]
+            print('通过：访客补点/停业反馈、重复拦截、管理员权限、热点区域采集、候选暂存、全局限频与反馈处理（构造响应）。')
             print('通过：平台 PORT、域名白名单、外站表单拒绝、管理员口令不写日志、独立会话、安全 Cookie。')
         finally:
             process.terminate()

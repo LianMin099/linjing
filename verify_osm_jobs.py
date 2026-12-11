@@ -12,9 +12,10 @@ import socket
 import collect_osm
 from tempfile import TemporaryDirectory
 
-from collection_jobs import (claim_osm, enqueue_osm, ensure_tables, finish_osm, recover_osm, review_candidate)
+from collection_jobs import (claim_osm, enqueue_osm, ensure_tables, finish_osm, recover_osm, review_candidate, priority_due_regions, enqueue_priority_osm)
 from collect_osm import to_dataset, fetch, CollectionError
-from linjing_db import connect
+from linjing_db import connect, record_query_interest, submit_facility_feedback
+from import_places import import_dataset, validate_dataset
 from demo_web import collection_panel, pilot_filters
 
 
@@ -25,6 +26,18 @@ def main():
                               'lat': school['latitude'], 'tags': {'amenity': 'bank', 'name': '测试银行',
                                                                     'opening_hours': '09:00-17:00'}}]}
     dataset = to_dataset(response, school)
+    assert 'around:1000,' in collect_osm.build_query(school, school)
+    assert 'around:3000,' in collect_osm.build_query(school)
+    # A source response may include points outside the region: do not stage them.
+    nearby = dict(response['elements'][0], id=1235, lat=school['latitude']+0.02)
+    targeted = to_dataset({'elements':response['elements']+[nearby]}, school, school)
+    assert [x['source_id'] for x in targeted['places']] == ['node/1234']
+    try:
+        collect_osm.build_query(school, dict(school, latitude=school['latitude']+1))
+    except CollectionError:
+        pass
+    else:
+        raise AssertionError('Out-of-pilot target accepted')
     # The request is fixed, bounded and POST-only. Exercise transport without a real request.
     @contextmanager
     def fake_response(data):
@@ -124,6 +137,25 @@ def main():
         assert claim_osm(db) == fifth and finish_osm(db, fifth, batch)
         assert db.execute('SELECT candidate_count FROM collection_jobs WHERE id=?', (fifth,)).fetchone()[0] == 0
         assert db.execute("SELECT COUNT(*) FROM collection_candidates WHERE status='pending'").fetchone()[0] == 60
+        # A separate seeded database verifies target priority, due interval, and retry target.
+        with closing(connect(':memory:')) as regions:
+            ensure_tables(regions)
+            sample = json.loads((Path(__file__).parent / 'samples/pilot_osm.json').read_text(encoding='utf-8'))
+            import_dataset(regions, *validate_dataset(sample))
+            a,b,c = [r[0] for r in regions.execute("SELECT id FROM places WHERE kind='community' ORDER BY id LIMIT 3")]
+            for _ in range(5): record_query_interest(regions,b)
+            submit_facility_feedback(regions,a,'missing','synthetic missing bank evidence')
+            statuses = {r['id']:r for r in priority_due_regions(regions)}
+            assert (statuses[a]['interval'],statuses[b]['interval'],statuses[c]['interval']) == (60,360,1440)
+            job, _ = enqueue_priority_osm(regions)
+            expected = priority_due_regions(regions)[0]['id']
+            assert regions.execute('SELECT target_community_id FROM collection_jobs WHERE id=?',(job,)).fetchone()[0]==expected
+            assert claim_osm(regions)==job
+            assert not finish_osm(regions,job,error='test error')
+            assert not next(r for r in priority_due_regions(regions) if r['id']==expected)['due']
+            with regions: regions.execute('UPDATE collection_jobs SET started_at=? WHERE id=?',(past,job))
+            retry = enqueue_osm(regions,retry_id=job)
+            assert regions.execute('SELECT target_community_id FROM collection_jobs WHERE id=?',(retry,)).fetchone()[0]==expected
         print('通过：候选 60 条分两页显示、坐标/许可链接、页码边界和重复采集去重。')
         print('通过：外部任务排队、执行、候选审核、限频、失败与重试、重启恢复。使用构造 OSM 响应，无真实网络请求。')
 

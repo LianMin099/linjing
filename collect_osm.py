@@ -38,9 +38,11 @@ BATCH_LIMIT = 60
 ROOT = Path(__file__).resolve().parent
 
 
-def build_query(school):
-    lon, lat = coordinates(school)
-    around = 'around:3000,{:.7f},{:.7f}'.format(lat, lon)
+def build_query(school, target=None):
+    lon, lat = coordinates(target or school)
+    if target and distance_m(coordinates(school), (lon, lat)) > 3000:
+        raise CollectionError('采集区域不在校园试点内。')
+    around = 'around:{},{:.7f},{:.7f}'.format(1000 if target else 3000, lat, lon)
     # Named residential land use is a candidate for a community, not a verified entrance.
     return ('[out:json][timeout:60];('
             'nwr(' + around + ')["amenity"~"^(bank|atm)$"];'
@@ -52,7 +54,7 @@ def clean_text(value):
     return ' '.join(value.split())[:200] if isinstance(value, str) else ''
 
 
-def to_dataset(payload, school):
+def to_dataset(payload, school, target=None):
     if not isinstance(payload, dict) or payload.get('remark') or not isinstance(payload.get('elements'), list):
         raise ValueError('OSM 响应不完整或包含服务端错误。')
     now = datetime.now(timezone.utc).isoformat(timespec='seconds')
@@ -80,7 +82,7 @@ def to_dataset(payload, school):
             continue
         row = {'longitude': point.get('lon'), 'latitude': point.get('lat')}
         try:
-            if distance_m(center, coordinates(row)) > 3000:
+            if distance_m(center, coordinates(row)) > 3000 or (target and distance_m(coordinates(target), coordinates(row)) > 1000):
                 continue
         except ValueError:
             continue
@@ -104,8 +106,8 @@ def to_dataset(payload, school):
             'school': school, 'places': ordered[:BATCH_LIMIT]}
 
 
-def fetch(school):
-    request = Request(provider_endpoint(), data=urlencode({'data': build_query(school)}).encode('ascii'),
+def fetch(school, target=None):
+    request = Request(provider_endpoint(), data=urlencode({'data': build_query(school, target)}).encode('ascii'),
                       headers={'User-Agent': 'LinjingStudentPilot/1.0 (https://github.com/LianMin099/linjing)',
                                'Content-Type': 'application/x-www-form-urlencoded',
                                'Accept': 'application/json'})
@@ -126,7 +128,7 @@ def fetch(school):
     if len(data) > MAX_RESPONSE:
         raise CollectionError('OSM 响应超过 2 MiB，停止处理。')
     try:
-        return to_dataset(json.loads(data), school)
+        return to_dataset(json.loads(data), school, target)
     except (UnicodeError, ValueError) as exc:
         if isinstance(exc, (json.JSONDecodeError, UnicodeError)):
             # Never expose raw upstream HTML, internal paths or arbitrary reflected text.
