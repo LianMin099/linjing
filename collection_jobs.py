@@ -46,12 +46,17 @@ def ensure_tables(db):
     if 'provider' not in {r[1] for r in db.execute('PRAGMA table_info(collection_jobs)')}:
         with db:
             db.execute('ALTER TABLE collection_jobs ADD COLUMN provider TEXT')
+    if 'trigger' not in {r[1] for r in db.execute('PRAGMA table_info(collection_jobs)')}:
+        with db:
+            db.execute("ALTER TABLE collection_jobs ADD COLUMN trigger TEXT NOT NULL DEFAULT 'manual'")
     if 'target_community_id' not in {r[1] for r in db.execute('PRAGMA table_info(collection_jobs)')}:
         with db:
             db.execute('ALTER TABLE collection_jobs ADD COLUMN target_community_id INTEGER REFERENCES places(id)')
 
 
-def enqueue_osm(db, retry_id=None, target_community_id=None):
+def enqueue_osm(db, retry_id=None, target_community_id=None, trigger="manual"):
+    if trigger not in ("manual", "scheduled"):
+        raise ValueError("Invalid task trigger")
     # Keep legacy source_type constraints; provider distinguishes external jobs.
     # At most one real query per five minutes, including failed queries.
     with db:
@@ -68,13 +73,13 @@ def enqueue_osm(db, retry_id=None, target_community_id=None):
             target_community_id = prior['target_community_id']
         if target_community_id is not None and not db.execute("SELECT 1 FROM places WHERE id=? AND kind='community'", (target_community_id,)).fetchone():
             raise ValueError('采集区域小区不存在。')
-        job = db.execute("INSERT INTO collection_jobs(source_type,provider,status,created_at,target_community_id) VALUES ('upload','osm','pending',?,?)", (utc_now(), target_community_id))
+        job = db.execute("INSERT INTO collection_jobs(source_type,provider,status,created_at,target_community_id,trigger) VALUES ('upload','osm','pending',?,?,?)", (utc_now(), target_community_id, trigger))
         return job.lastrowid
 
 
 
 def priority_due_regions(db):
-    """Rank regions by demand; suggested interval shortens with demand, no unsolicited network calls."""
+    """Rank regions by demand and compute due times from the most recent task."""
     from linjing_db import priority_queue
     now = datetime.now(timezone.utc)
     result = []
@@ -87,11 +92,28 @@ def priority_due_regions(db):
     return result
 
 
-def enqueue_priority_osm(db):
+def enqueue_priority_osm(db, trigger="manual"):
     for region in priority_due_regions(db):
         if region['due']:
-            return enqueue_osm(db, target_community_id=region['id']), region['name']
+            return enqueue_osm(db, target_community_id=region['id'], trigger=trigger), region['name']
     raise ValueError('各小区尚未到建议更新间隔，请稍后再试。')
+
+
+
+def schedule_due_osm(db):
+    """Opt-in scheduler; at most one upstream task/hour globally, no catch-up burst."""
+    now = datetime.now(timezone.utc)
+    last = db.execute("SELECT status,started_at FROM collection_jobs WHERE provider='osm' ORDER BY id DESC LIMIT 1").fetchone()
+    if last and (last['status'] in ('pending','running') or
+                 (last['started_at'] and datetime.fromisoformat(last['started_at']) > now - timedelta(hours=1))):
+        return None
+    # Do not start a new automatic job while the prior batch awaits review; manual stays available.
+    if db.execute("SELECT COUNT(*) FROM collection_candidates WHERE status='pending'").fetchone()[0] >= 60:
+        return None
+    try:
+        return enqueue_priority_osm(db, trigger='scheduled')[0]
+    except ValueError:
+        return None
 
 
 def recover_osm(db):

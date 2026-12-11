@@ -23,7 +23,7 @@ from ui_assets import PILOT_CSS, CITY_ART, icon
 from demo_workflow import seed_demo
 from collection_jobs import (create_file_job, create_upload_job, ensure_tables,
                              review_candidate, run_due_jobs, run_job, enqueue_osm,
-                             recover_osm, claim_osm, finish_osm, priority_due_regions, enqueue_priority_osm)
+                             recover_osm, claim_osm, finish_osm, priority_due_regions, enqueue_priority_osm, schedule_due_osm)
 from linjing_db import (connect, ensure_verification_table, ensure_query_interest_table,
                         latest_verifications, nearby_banks, nearby_communities, priority_queue,
                         record_query_interest, record_verification, review_correction,
@@ -330,7 +330,7 @@ def collection_panel(db, hidden, filters=None, radius=3000):
     job_rows = ''.join(
         '<li><strong>任务 {} · {}</strong> · {} · 开始 {} · 结束 {} · 新候选 {}{}{}</li>'.format(
             job['id'], ('OSM 外部采集 · ' + escape(job['target_name'] or '校园全域')) if job['provider']=='osm' else '本机文件' if job['source_type'] == 'local_json' else '手动上传',
-            state[job['status']], escape(job['started_at'] or '未开始'),
+            state[job['status']] + (' · 定时触发' if job['trigger']=='scheduled' else ''), escape(job['started_at'] or '未开始'),
             escape(job['finished_at'] or '未结束'), job['candidate_count'],
             ' · 原因：' + escape(job['error']) if job['error'] else '',
             (f'<form method="post" action="/retry">{hidden}<input type="hidden" name="job_id" value="{job["id"]}"><button>重试</button></form>'
@@ -360,7 +360,7 @@ def collection_panel(db, hidden, filters=None, radius=3000):
             '备用 <a href="https://wiki.openstreetmap.org/wiki/Overpass_API#Public_Overpass_API_instances">VK Maps Overpass</a>。'
             '任务在后台运行，刷新页面可查看状态；确认许可、坐标及地点后再审核入库。</p>'
             f'<form method="post" action="/collect-osm">{hidden}<button>从 OSM 获取周边候选</button></form>'
-            '<p>本机文件定时任务仍支持；查询热度只影响人工复核顺序。</p>'
+            '<p>本机文件定时任务仍支持；自动区域采集需部署者启用，平台休眠期间不保证执行。</p>'
             '<h3>任务记录</h3><ol>' + (job_rows or '<li>暂无任务</li>') + '</ol>'
             '<h3>待审核候选</h3>' + navigation + f'<ol start="{offset + 1}">' + (''.join(candidate_rows) or '<li>暂无候选</li>') + '</ol>' + navigation + '</section>')
 
@@ -482,7 +482,7 @@ def pilot_page(db, token, radius, notice, is_admin, filters, map_config=None):
         queue = priority_due_regions(db)
         items = ''.join(f'<li><strong>{index}. {escape(item["name"])}</strong><span>查询请求 {item["searches"]} 次 · 周边待资料核对 {item["unverified"]} 处 · 待处理反馈 {item["feedback"]} · 优先分 {item["score"]} · 建议间隔 {item["interval"]//60} 小时 · {"已到期" if item["due"] else "未到期"}</span><form method="post" action="/collect-region">{hidden}<input type="hidden" name="target_id" value="{item["id"]}"><button>采集此小区 1 公里</button></form></li>'
                         for index, item in enumerate(queue, 1))
-        priority_panel = '<section class="surface priority-panel"><h2>优先核验队列</h2><p>优先分 = 查询次数×2 + 待核对设施数 + 待处理反馈×5。管理员可选择优先区域发起 1 公里采集，仍仅保留学校 3 公里内候选，五分钟全局限频；建议间隔按反馈和热度缩短。只在管理员发起时调用，不自动改地点。</p>' + f'<form method="post" action="/collect-priority">{hidden}<button>按热点自动选择到期区域采集</button></form><ol>' + items + '</ol></section>'
+        priority_panel = '<section class="surface priority-panel"><h2>优先核验队列</h2><p>优先分 = 查询次数×2 + 待核对设施数 + 待处理反馈×5。管理员可选择优先区域发起 1 公里采集，仍仅保留学校 3 公里内候选，五分钟全局限频；建议间隔按反馈和热度缩短。手动采集与可选定期采集均不自动改地点；定期采集由部署者启用，每小时最多一项，待审核积压达60条暂停。</p>' + f'<form method="post" action="/collect-priority">{hidden}<button>按热点自动选择到期区域采集</button></form><ol>' + items + '</ol></section>'
         place_options = ''.join(
             f'<option value="{p["id"]}">{escape(p["name"])} · 版本 {p["version"]}</option>'
             for p in db.execute('SELECT id, name, version FROM places ORDER BY id'))
@@ -544,6 +544,9 @@ class LocalDemoServer(HTTPServer):
             else:
                 finish_osm(self.db, self.osm_job, dataset=dataset)
             self.osm_future = None
+        if self.osm_auto and time.monotonic() >= self.next_osm_check:
+            self.next_osm_check = time.monotonic() + 60
+            schedule_due_osm(self.db)
         job = claim_osm(self.db)
         if job is not None:
             from collect_osm import fetch
@@ -918,6 +921,8 @@ def start_server(pilot_db=None, open_browser=False, port=0, collection_file=None
         if not server.pilot:
             seed_demo(db)
         server.db = db
+        server.osm_auto = os.environ.get('LJ_OSM_AUTO', '0') == '1'
+        server.next_osm_check = time.monotonic() + 60
         server.osm_pool = ThreadPoolExecutor(max_workers=1)
         server.osm_future = None
         server.osm_job = None

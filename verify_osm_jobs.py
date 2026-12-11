@@ -12,7 +12,7 @@ import socket
 import collect_osm
 from tempfile import TemporaryDirectory
 
-from collection_jobs import (claim_osm, enqueue_osm, ensure_tables, finish_osm, recover_osm, review_candidate, priority_due_regions, enqueue_priority_osm)
+from collection_jobs import (claim_osm, enqueue_osm, ensure_tables, finish_osm, recover_osm, review_candidate, priority_due_regions, enqueue_priority_osm, schedule_due_osm)
 from collect_osm import to_dataset, fetch, CollectionError
 from linjing_db import connect, record_query_interest, submit_facility_feedback
 from import_places import import_dataset, validate_dataset
@@ -156,6 +156,25 @@ def main():
             with regions: regions.execute('UPDATE collection_jobs SET started_at=? WHERE id=?',(past,job))
             retry = enqueue_osm(regions,retry_id=job)
             assert regions.execute('SELECT target_community_id FROM collection_jobs WHERE id=?',(retry,)).fetchone()[0]==expected
+        with closing(connect(':memory:')) as scheduled:
+            ensure_tables(scheduled)
+            import_dataset(scheduled,*validate_dataset(sample))
+            cid=scheduled.execute("SELECT id FROM places WHERE kind='community' ORDER BY id LIMIT 1").fetchone()[0]
+            for _ in range(6): record_query_interest(scheduled,cid)
+            first=schedule_due_osm(scheduled)
+            assert first and schedule_due_osm(scheduled) is None
+            assert scheduled.execute('SELECT trigger,target_community_id FROM collection_jobs WHERE id=?',(first,)).fetchone()[:] == ('scheduled',cid)
+            assert claim_osm(scheduled)==first and finish_osm(scheduled,first,dataset)
+            assert schedule_due_osm(scheduled) is None
+            old=(datetime.now(timezone.utc)-timedelta(hours=2)).isoformat(timespec='seconds')
+            with scheduled: scheduled.execute('UPDATE collection_jobs SET started_at=? WHERE id=?',(old,first))
+            second=schedule_due_osm(scheduled)
+            assert second and second!=first
+            assert scheduled.execute('SELECT target_community_id FROM collection_jobs WHERE id=?',(second,)).fetchone()[0]!=cid
+            assert claim_osm(scheduled)==second and finish_osm(scheduled,second,batch)
+            with scheduled: scheduled.execute('UPDATE collection_jobs SET started_at=? WHERE id=?',(old,second))
+            assert schedule_due_osm(scheduled) is None  # >=60 pending protects against backlog
+            print('Scheduled priority, hourly global limit, due-region choice and backlog guard passed.')
         print('通过：候选 60 条分两页显示、坐标/许可链接、页码边界和重复采集去重。')
         print('通过：外部任务排队、执行、候选审核、限频、失败与重试、重启恢复。使用构造 OSM 响应，无真实网络请求。')
 

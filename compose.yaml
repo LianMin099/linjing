@@ -10,6 +10,7 @@ services:
       LJ_AMAP_JS_KEY: ${LJ_AMAP_JS_KEY:-}
       LJ_AMAP_SECURITY_CODE: ${LJ_AMAP_SECURITY_CODE:-}
       LJ_AMAP_WEB_KEY: ${LJ_AMAP_WEB_KEY:-}
+      LJ_OSM_AUTO: ${LJ_OSM_AUTO:-0}
       LJ_OSM_PROVIDER: ${LJ_OSM_PROVIDER:-privatecoffee}
       LJ_DB: /app/data/pilot.sqlite
     volumes:
