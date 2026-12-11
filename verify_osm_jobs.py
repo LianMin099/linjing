@@ -3,6 +3,7 @@ from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import json
+import os
 from unittest.mock import patch
 from urllib.error import HTTPError, URLError
 from contextlib import contextmanager
@@ -32,17 +33,25 @@ def main():
                 return data
         yield Response()
 
-    with patch('collect_osm.urlopen', return_value=fake_response(json.dumps(response).encode())) as opened:
-        assert fetch(school)['places'][0]['source_id'] == 'node/1234'
-        req = opened.call_args[0][0]
-        assert req.full_url == collect_osm.ENDPOINT and req.get_method() == 'POST'
-        assert opened.call_count == 1
-    for payload, expected in ((b'<html>gateway</html>', 'JSON'), (b'x' * (collect_osm.MAX_RESPONSE + 1), '2 MiB')):
+    for provider, endpoint in collect_osm.PROVIDERS.items():
+        with patch.dict(os.environ, {'LJ_OSM_PROVIDER': provider}), patch('collect_osm.urlopen', return_value=fake_response(json.dumps(response).encode())) as opened:
+            assert fetch(school)['places'][0]['source_id'] == 'node/1234'
+            req = opened.call_args[0][0]
+            assert req.full_url == endpoint and req.get_method() == 'POST'
+            assert opened.call_args[1]['timeout'] == 90 and opened.call_count == 1
+    with patch.dict(os.environ, {'LJ_OSM_PROVIDER': 'https://not-allowed.invalid/'}), patch('collect_osm.urlopen') as opened:
+        try:
+            fetch(school)
+        except CollectionError as exc:
+            assert '配置无效' in str(exc) and not opened.called
+        else:
+            raise AssertionError('Arbitrary endpoint accepted')
+    for payload, expected in ((b'<html>gateway</html>', 'JSON'), (b'<error>runtime error: /opt/osm/db/osm3s_osm_base</error>', '服务端数据库不可用'), (b'x' * (collect_osm.MAX_RESPONSE + 1), '2 MiB')):
         with patch('collect_osm.urlopen', return_value=fake_response(payload)):
             try:
                 fetch(school)
             except CollectionError as exc:
-                assert expected in str(exc)
+                assert expected in str(exc) and '/opt/osm/db' not in str(exc)
             else:
                 raise AssertionError('Invalid payload accepted')
     for exc, expected in ((HTTPError(collect_osm.ENDPOINT, 502, 'Bad Gateway', None, None), '502'),

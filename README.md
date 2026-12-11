@@ -82,4 +82,4 @@ JSON 顶层包含 `coordinate_system`（目前只接受 `WGS84`）、`source_url
 
 管理员可在「采集任务与候选审核」点击「从 OSM 获取周边候选」，后台查询并刷新查看状态，间隔至少 5 分钟。实际接口不可用时显示失败，可稍后重试。确认来源许可及地点后才入库。python -B verify_osm_jobs.py 验证构造响应的成功、失败与重启恢复。
 
-OSM 外部采集使用 [Private.coffee Overpass](https://overpass.private.coffee/)，单次请求并限频；上游超时、HTTP 错误、非 JSON 响应和证书失败会明确记录，失败不产生候选。当前真实外部采集仍待云端复验；不计已获取真实候选。
+OSM 外部采集使用 [Private.coffee Overpass](https://overpass.private.coffee/)，单次请求并限频；上游超时、HTTP 错误、非 JSON 响应和证书失败会明确记录，失败不产生候选。WorkBuddy 单次人工验证取得 60 条真实 OSM 候选并在独立测试库验证导入、审核、查询；网页直采仍待云端复验。可配置 LJ_OSM_PROVIDER=privatecoffee（默认）或 vk，禁止任意端点，单任务单请求，无自动回退。

@@ -2,6 +2,7 @@
 import argparse
 from datetime import datetime, timezone
 import json
+import os
 from pathlib import Path
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
@@ -14,6 +15,18 @@ from import_places import coordinates, distance_m, validate_dataset
 # This provider explicitly permits application access (including non-editing apps).
 ENDPOINT = 'https://overpass.private.coffee/api/interpreter'
 PROVIDER_TERMS = 'https://overpass.private.coffee/'
+PROVIDERS = {
+    'privatecoffee': ENDPOINT,
+    'vk': 'https://maps.vk.com/osm/tools/overpass/api/interpreter',
+}
+REQUEST_TIMEOUT = 90
+
+
+def provider_endpoint():
+    provider = os.environ.get('LJ_OSM_PROVIDER', 'privatecoffee')
+    if provider not in PROVIDERS:
+        raise CollectionError('OSM 采集服务配置无效；请选择受支持的固定服务。')
+    return PROVIDERS[provider]
 
 
 class CollectionError(ValueError):
@@ -29,7 +42,7 @@ def build_query(school):
     lon, lat = coordinates(school)
     around = 'around:3000,{:.7f},{:.7f}'.format(lat, lon)
     # Named residential land use is a candidate for a community, not a verified entrance.
-    return ('[out:json][timeout:20];('
+    return ('[out:json][timeout:60];('
             'nwr(' + around + ')["amenity"~"^(bank|atm)$"];'
             'nwr(' + around + ')["landuse"="residential"]["name"];'
             ');out center;')
@@ -92,13 +105,13 @@ def to_dataset(payload, school):
 
 
 def fetch(school):
-    request = Request(ENDPOINT, data=urlencode({'data': build_query(school)}).encode('ascii'),
+    request = Request(provider_endpoint(), data=urlencode({'data': build_query(school)}).encode('ascii'),
                       headers={'User-Agent': 'LinjingStudentPilot/1.0 (https://github.com/LianMin099/linjing)',
                                'Content-Type': 'application/x-www-form-urlencoded',
                                'Accept': 'application/json'})
     # One request, no automatic retries. Bound response size and wait time.
     try:
-        with urlopen(request, timeout=35) as response:
+        with urlopen(request, timeout=REQUEST_TIMEOUT) as response:
             data = response.read(MAX_RESPONSE + 1)
     except HTTPError as exc:
         raise CollectionError('OSM 服务返回 HTTP {}；未保存候选。'.format(exc.code)) from None
@@ -116,6 +129,9 @@ def fetch(school):
         return to_dataset(json.loads(data), school)
     except (UnicodeError, ValueError) as exc:
         if isinstance(exc, (json.JSONDecodeError, UnicodeError)):
+            # Never expose raw upstream HTML, internal paths or arbitrary reflected text.
+            if b'osm3s_osm_base' in data and b'runtime error' in data.lower():
+                raise CollectionError('OSM 服务端数据库不可用；未保存候选。') from None
             raise CollectionError('OSM 服务未返回有效 JSON（可能是网关或服务异常）；未保存候选。') from None
         raise CollectionError(str(exc)) from None
 
