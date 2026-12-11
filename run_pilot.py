@@ -17,7 +17,8 @@ def main():
     parser.add_argument('--db', type=Path, default=Path(os.environ.get('LJ_DB') or root / 'data' / 'pilot.sqlite'))
     parser.add_argument('--host', choices=('127.0.0.1', '0.0.0.0'), default='127.0.0.1',
                         help='Use 0.0.0.0 only behind a private container network or loopback port mapping.')
-    parser.add_argument('--port', type=int, default=0, help='Loopback port. Default: choose a free port.')
+    parser.add_argument('--port', type=int, default=os.environ.get('PORT') or '0',
+                        help='Listen port; defaults to platform PORT or a free local port.')
     parser.add_argument('--open-browser', action='store_true')
     parser.add_argument('--collection-file', type=Path, help='有保存许可的本机 JSON 来源文件；仅生成待审核候选')
     parser.add_argument('--collection-interval-minutes', type=int, help='程序运行期间重新读取来源文件的间隔')
@@ -32,7 +33,7 @@ def main():
         database = args.db.resolve()
         database.parent.mkdir(parents=True, exist_ok=True)
         with closing(connect(str(database))) as db:
-            added = import_dataset(db, metadata, rows)
+            added = import_dataset(db, metadata, rows, seed_only=True)
         print('Samples: {} added, {} already present.'.format(added, len(rows) - added), flush=True)
         start_server(database, args.open_browser, args.port, args.collection_file,
                      args.collection_interval_minutes, host=args.host)

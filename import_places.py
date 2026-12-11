@@ -91,7 +91,7 @@ def validate_dataset(dataset):
     return (source, permission, school_source, school_permission, *center), rows
 
 
-def import_dataset(db, metadata, rows):
+def import_dataset(db, metadata, rows, seed_only=False):
     """按来源编号增量合并；人工审核通过的地址不被来源数据覆盖。"""
     source, permission, school_source, school_permission, school_lon, school_lat = metadata
     ensure_place_details(db)
@@ -127,6 +127,9 @@ def import_dataset(db, metadata, rows):
             existing = db.execute('''SELECT p.* FROM place_imports i JOIN places p ON p.id=i.place_id
                 WHERE i.source_url=? AND i.source_id=?''', (source, external_id)).fetchone()
             if existing:
+                # Bundled seed data is only a bootstrap, never a new collection.
+                if seed_only:
+                    continue
                 protected = db.execute('''SELECT 1 FROM corrections WHERE place_id=? AND status='approved'
                     LIMIT 1''', (existing['id'],)).fetchone() is not None
                 candidate = dict(kind=kind, name=name, address=existing['address'] if protected or address in ('未知', '未知（待核对）') else address,

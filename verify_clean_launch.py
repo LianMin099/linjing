@@ -95,15 +95,20 @@ def main():
             reviewed = post(opener, url, '/review', {'token': token, 'radius': 3000,
                  'community': '', 'kind': 'all', 'id': correction_id, 'decision': 'approve'})
             assert proposed in reviewed and '已通过' in reviewed
+            # A prior approved source update to a bundled place must survive restart too.
+            with sqlite3.connect(str(folder / 'data/check.sqlite')) as conn:
+                conn.execute("UPDATE places SET name=?, version=version+1 WHERE id=?",
+                             ('来源更新测试网点', bank_id))
+            conn.close()
             process.terminate()
             process.wait(timeout=5)
             process = None
             process, url, code, first_line = start(folder)
             assert first_line == 'Samples: 0 added, 9 already present.', first_line
             db = sqlite3.connect(str(folder / 'data/check.sqlite'))
-            assert db.execute('SELECT address, version FROM places WHERE id = ?', (bank_id,)).fetchone() == (proposed, 2)
+            assert db.execute('SELECT address, version, name FROM places WHERE id = ?', (bank_id,)).fetchone() == (proposed, 3, '来源更新测试网点')
             db.close()
-            print('通过：独立目录启动、9 条导入、查询、待审核不改址、管理员审核、重启保留修订。')
+            print('通过：独立目录启动、9 条导入、查询、待审核不改址、管理员审核、重启保留人工及来源修订。')
             print('所有测试数据位于自动清理的临时目录；未使用本机试玩数据库或地图密钥。')
         finally:
             if process is not None:

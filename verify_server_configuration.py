@@ -4,6 +4,7 @@ from pathlib import Path
 import os
 import re
 import shutil
+import socket
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -16,7 +17,11 @@ def main():
     root = Path(__file__).resolve().parent
     host = 'review.example.test'
     password = 'test-only-credential-1234'
-    env = {k: v for k, v in os.environ.items() if not k.startswith('LJ_')}
+    env = {k: v for k, v in os.environ.items() if not k.startswith('LJ_') and k != 'PORT'}
+    with socket.socket() as listener:
+        listener.bind(('127.0.0.1', 0))
+        platform_port = listener.getsockname()[1]
+    env['PORT'] = str(platform_port)
     env.update(PYTHONIOENCODING='utf-8', LJ_PUBLIC_HOSTS=host, LJ_ADMIN_CODE=password, LJ_DB=str(Path('data') / 'review.sqlite'))
     with TemporaryDirectory(prefix='linjing-public-test-') as tmp:
         folder = Path(tmp)
@@ -30,6 +35,7 @@ def main():
         try:
             lines = [process.stdout.readline().strip() for _ in range(3)]
             port = int(re.search(r'127\.0\.0\.1:(\d+)', lines[1]).group(1))
+            assert port == platform_port
             assert password not in ''.join(lines)
 
             def request(method, path, body=None, cookie=None, hostname=host, origin=None):
@@ -69,11 +75,18 @@ def main():
             assert request('POST', '/logout', {'token': token}, cookie=ca)[0] == 303
             assert '优先核验队列' not in request('GET', '/', cookie=ca)[2]
             assert '优先核验队列' in request('GET', '/', cookie=cb)[2]
-            print('通过：域名白名单、外站表单拒绝、管理员口令不写日志、独立会话、安全 Cookie。')
+            print('通过：平台 PORT、域名白名单、外站表单拒绝、管理员口令不写日志、独立会话、安全 Cookie。')
         finally:
             process.terminate()
             process.wait(timeout=5)
 
+        override = subprocess.run([sys.executable, '-B', 'run_pilot.py', '--port', 'invalid'],
+                                  cwd=folder, env=env, capture_output=True)
+        assert override.returncode != 0
+        invalid_env = dict(env, PORT='invalid')
+        invalid = subprocess.run([sys.executable, '-B', 'run_pilot.py', '--host', '0.0.0.0'],
+                                 cwd=folder, env=invalid_env, capture_output=True)
+        assert invalid.returncode != 0
         # Simulated credentials only, no network and no real map config.
         check_env = dict(env, LJ_AMAP_JS_KEY='test-js-key-123456', LJ_AMAP_SECURITY_CODE='test-security-123456',
                          LJ_AMAP_WEB_KEY='test-web-key-123456')
