@@ -439,9 +439,14 @@ class DemoHandler(BaseHTTPRequestHandler):
         pass
 
     def serve_map_proxy(self):
-        expected = urlsplit('http://' + self.headers.get('Host', ''))
-        referer = urlsplit(self.headers.get('Referer', ''))
-        if not self.server.map_config or referer.netloc != expected.netloc:
+        referers = self.headers.get_all('Referer', [])
+        try:
+            referer = urlsplit(referers[0]) if len(referers) == 1 else None
+            referer_origin = (referer.scheme.lower() + '://' + referer.netloc.lower()
+                              if referer else '')
+        except ValueError:
+            referer_origin = ''
+        if not self.server.map_config or referer_origin not in self.allowed_origins():
             print('Map proxy: request origin rejected', flush=True)
             self.send_error(403)
             return
@@ -496,8 +501,21 @@ class DemoHandler(BaseHTTPRequestHandler):
         port = self.server.server_port
         accepted = {'127.0.0.1:{}'.format(port), 'localhost:{}'.format(port)}
         accepted.update(self.server.public_hosts)
+        if self.server.trust_proxy:
+            # Managed gateways may replace the public Host with bare loopback.
+            accepted.update(('127.0.0.1', 'localhost', '[::1]'))
         values = self.headers.get_all('Host', [])
         return len(values) == 1 and values[0].lower() in accepted
+
+    def allowed_origins(self):
+        host = self.headers['Host'].lower()
+        if not self.server.public_mode:
+            return {'http://' + host}
+        # Never infer the browser's public origin from a rewritten proxy Host,
+        # or trust a client-controlled X-Forwarded-Host / X-Forwarded-Proto.
+        if self.server.trust_proxy:
+            return {'https://' + name for name in self.server.public_hosts}
+        return {'https://' + host} if host in self.server.public_hosts else set()
 
     def health(self, head=False):
         if not self.valid_host():
@@ -559,8 +577,8 @@ class DemoHandler(BaseHTTPRequestHandler):
             return
         if self.server.public_mode:
             # Public mode is operated behind an HTTPS reverse proxy.
-            allowed_origin = 'https://' + self.headers['Host'].lower()
-            if self.headers.get('Origin', '').lower() != allowed_origin:
+            origins = self.headers.get_all('Origin', [])
+            if len(origins) != 1 or origins[0].lower() not in self.allowed_origins():
                 self.send_error(403)
                 return
         if self.path in ('/import', '/verify', '/candidate', '/retry', '/collect-osm') and not self.is_admin():
@@ -704,11 +722,17 @@ def deployment_settings():
         raise ValueError('Public mode requires a private printable ASCII administrator code of at least 16 characters')
     if code and (not code.isascii() or not code.isprintable() or code != code.strip() or len(code) > 64):
         raise ValueError('Invalid administrator code configuration')
-    return hosts, code
+    proxy_value = os.environ.get('LJ_TRUST_PROXY', '')
+    if proxy_value not in ('', '0', '1'):
+        raise ValueError('LJ_TRUST_PROXY must be 0 or 1')
+    trust_proxy = proxy_value == '1'
+    if trust_proxy and not hosts:
+        raise ValueError('LJ_TRUST_PROXY requires an explicit public HTTPS host allowlist')
+    return hosts, code, trust_proxy
 
 
 def start_server(pilot_db=None, open_browser=False, port=0, collection_file=None, interval_minutes=None, host='127.0.0.1'):
-    public_hosts, configured_code = deployment_settings()
+    public_hosts, configured_code, trust_proxy = deployment_settings()
     if host not in ('127.0.0.1', '0.0.0.0') or (host != '127.0.0.1' and not public_hosts):
         raise ValueError('Non-loopback binding requires explicit LJ_PUBLIC_HOSTS and administrator configuration')
     if public_hosts and pilot_db is None:
@@ -733,6 +757,7 @@ def start_server(pilot_db=None, open_browser=False, port=0, collection_file=None
     with closing(db), LocalDemoServer((host, port), DemoHandler) as server:
         server.public_hosts = public_hosts
         server.public_mode = bool(public_hosts)
+        server.trust_proxy = trust_proxy
         server.pilot = pilot_db is not None
         server.map_config = None
         if server.pilot:

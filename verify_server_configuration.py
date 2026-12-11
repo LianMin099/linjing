@@ -13,7 +13,7 @@ from urllib.parse import urlencode
 from verify_clean_launch import FILES
 
 
-def main():
+def check_mode(trust_proxy):
     root = Path(__file__).resolve().parent
     host = 'review.example.test'
     password = 'test-only-credential-1234'
@@ -22,6 +22,7 @@ def main():
         listener.bind(('127.0.0.1', 0))
         platform_port = listener.getsockname()[1]
     env['PORT'] = str(platform_port)
+    env['LJ_TRUST_PROXY'] = '1' if trust_proxy else '0'
     env.update(PYTHONIOENCODING='utf-8', LJ_PUBLIC_HOSTS=host, LJ_ADMIN_CODE=password, LJ_DB=str(Path('data') / 'review.sqlite'))
     with TemporaryDirectory(prefix='linjing-public-test-') as tmp:
         folder = Path(tmp)
@@ -29,7 +30,13 @@ def main():
             dest = folder / name
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(root / name, dest)
-        process = subprocess.Popen([sys.executable, '-B', 'run_pilot.py', '--host', '0.0.0.0'], cwd=folder,
+        # Stub only provider I/O; the real HTTP handler and map-config checks run.
+        env.update(LJ_AMAP_JS_KEY='test-js-key-123456', LJ_AMAP_SECURITY_CODE='test-security-123456',
+                   LJ_AMAP_WEB_KEY='test-web-key-123456')
+        starter = ('import demo_web, run_pilot; '
+                   'demo_web.proxy_response = lambda path, config: (b"mock-map", "text/plain"); '
+                   'run_pilot.main()')
+        process = subprocess.Popen([sys.executable, '-B', '-c', starter, '--host', '0.0.0.0'], cwd=folder,
                                    env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                    text=True, encoding='utf-8')
         try:
@@ -38,12 +45,19 @@ def main():
             assert port == platform_port
             assert password not in ''.join(lines)
 
-            def request(method, path, body=None, cookie=None, hostname=host, origin=None):
+            gateway_host = '127.0.0.1' if trust_proxy else host
+
+            def request(method, path, body=None, cookie=None, hostname=gateway_host, origin=None, referer=None, forwarded=None):
                 headers = {'Host': hostname}
+                if referer is not None:
+                    headers['Referer'] = referer
+                if forwarded is not None:
+                    headers['X-Forwarded-Host'] = forwarded
+                    headers['X-Forwarded-Proto'] = 'https'
                 if body is not None:
                     body = urlencode(body)
                     headers['Content-Type'] = 'application/x-www-form-urlencoded'
-                    headers['Origin'] = origin or 'https://' + hostname
+                    headers['Origin'] = origin if origin is not None else 'https://' + host
                 if cookie:
                     headers['Cookie'] = cookie
                 conn = HTTPConnection('127.0.0.1', port, timeout=5)
@@ -55,6 +69,14 @@ def main():
                     conn.close()
 
             assert request('GET', '/', hostname='unapproved.example.test')[0] == 404
+            assert request('GET', '/', hostname='127.0.0.1')[0] == (200 if trust_proxy else 404)
+            assert request('GET', '/', hostname='localhost')[0] == (200 if trust_proxy else 404)
+            assert request('GET', '/', hostname='unapproved.example.test', forwarded=host)[0] == 404
+            path = '/_AMapService/v3/place/around'
+            assert request('GET', path, referer='https://' + host + '/?radius=3000') == (200, None, 'mock-map')
+            for bad in ('http://' + host + '/', 'https://other.example.test/', 'https://127.0.0.1/', '', 'http://[broken'):
+                assert request('GET', path, referer=bad, forwarded=host)[0] == 403
+            assert request('GET', path)[0] == 403
             assert request('GET', '/healthz') == (200, None, 'ok\n')
             assert request('HEAD', '/healthz') == (200, None, '')
             assert request('GET', '/healthz', hostname='unapproved.example.test')[0] == 404
@@ -65,6 +87,9 @@ def main():
             fields = {'token': token, 'code': password, 'radius': 3000}
             assert request('POST', '/login', fields, origin='https://other.example.test')[0] == 403
             assert request('POST', '/login', fields, origin='http://' + host)[0] == 403
+            assert request('POST', '/login', fields, origin='https://127.0.0.1')[0] == 403
+            assert request('POST', '/login', fields, origin='')[0] == 403
+            assert request('POST', '/login', fields, origin='https://other.example.test', forwarded=host)[0] == 403
             st, ca, _ = request('POST', '/login', fields)
             assert st == 303 and '; Secure' in ca and '; HttpOnly' in ca
             st, cb, _ = request('POST', '/login', fields)
@@ -80,6 +105,10 @@ def main():
             process.terminate()
             process.wait(timeout=5)
 
+        for bad_env in (dict(env, LJ_TRUST_PROXY='2'), dict(env, LJ_TRUST_PROXY='1', LJ_PUBLIC_HOSTS='')):
+            invalid = subprocess.run([sys.executable, '-B', 'run_pilot.py', '--host', '0.0.0.0'],
+                                     cwd=folder, env=bad_env, capture_output=True, timeout=10)
+            assert invalid.returncode != 0
         override = subprocess.run([sys.executable, '-B', 'run_pilot.py', '--port', 'invalid'],
                                   cwd=folder, env=env, capture_output=True)
         assert override.returncode != 0
@@ -95,6 +124,12 @@ def main():
                                 cwd=folder, env=check_env, capture_output=True)
         assert result.returncode == 0
         print('通过：环境变量地图配置读取；未请求真实地图接口。')
+
+
+def main():
+    check_mode(False)
+    check_mode(True)
+    print('PASS: direct HTTPS proxy and managed gateway Host rewrite; map proxy uses a stub, not real AMap.')
 
 
 if __name__ == '__main__':
