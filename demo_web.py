@@ -125,7 +125,9 @@ def parse_radius(value):
 def pilot_filters(fields):
     community = fields.get('community', [''])[0]
     kind = fields.get('kind', ['all'])[0]
+    page = fields.get('candidate_page', ['1'])[0]
     return {
+        'candidate_page': page if page.isascii() and page.isdigit() and len(page) <= 7 and int(page) > 0 else '1',
         'community': community if community.isascii() and community.isdigit() and len(community) <= 18 else '',
         'kind': kind if kind in PLACE_TYPES else 'all',
     }
@@ -261,11 +263,25 @@ document.getElementById("import-file").addEventListener("change", async (event) 
 </script></section>"""
 
 
-def collection_panel(db, hidden):
+def collection_panel(db, hidden, filters=None, radius=3000):
+    filters = filters or {}
+    page_size = 30
+    total = db.execute("SELECT COUNT(*) FROM collection_candidates WHERE status='pending'").fetchone()[0]
+    pages = max(1, (total + page_size - 1) // page_size)
+    current = min(pages, max(1, int(filters.get('candidate_page', '1'))))
+    offset = (current - 1) * page_size
+    def page_link(page, label):
+        query = urlencode(dict(radius=radius, community=filters.get('community', ''),
+                               kind=filters.get('kind', 'all'), candidate_page=page))
+        return f'<a href="/?{escape(query, quote=True)}#collection-panel">{label}</a>'
+    navigation = (f'<p>待审核共 {total} 条 · 第 {current} / {pages} 页 · 本页最多 {page_size} 条。 ' +
+                  (page_link(current - 1, '上一页') if current > 1 else '上一页') + ' &nbsp; ' +
+                  (page_link(current + 1, '下一页') if current < pages else '下一页') + '</p>')
+    page_field = f'<input type="hidden" name="candidate_page" value="{current}">'
     jobs = db.execute('SELECT * FROM collection_jobs ORDER BY id DESC LIMIT 15').fetchall()
     candidates = db.execute('''SELECT c.*, j.source_type FROM collection_candidates c
         JOIN collection_jobs j ON j.id=c.job_id WHERE c.status='pending'
-        ORDER BY c.id DESC LIMIT 30''').fetchall()
+        ORDER BY c.id DESC LIMIT ? OFFSET ?''', (page_size, offset)).fetchall()
     state = {'pending': '待采集', 'running': '执行中', 'success': '成功', 'failed': '失败'}
     job_rows = ''.join(
         '<li><strong>任务 {} · {}</strong> · {} · 开始 {} · 结束 {} · 新候选 {}{}{}</li>'.format(
@@ -278,13 +294,16 @@ def collection_panel(db, hidden):
         for job in jobs)
     candidate_rows = []
     for candidate in candidates:
-        item = json.loads(candidate['dataset_json'])['places'][0]
+        snapshot = json.loads(candidate['dataset_json'])
+        item = snapshot['places'][0]
         source_url = item.get('source_url', candidate['source_url'])
         candidate_rows.append(
             f'<li><strong>{escape(item["name"])}</strong> · {escape(item["kind"])} · '
             f'{escape(item["address"])} · 来源编号 {escape(candidate["source_id"])} · '
-            f'<a href="{escape(source_url, quote=True)}" rel="noopener noreferrer">来源</a>'
-            f'<form method="post" action="/candidate">{hidden}'
+            f'WGS84 参考坐标 {item["longitude"]:.6f}, {item["latitude"]:.6f} · '
+            f'<a href="{escape(source_url, quote=True)}" rel="noopener noreferrer">来源</a> · '
+            f'<a href="{escape(item.get("permission_url", snapshot["permission_url"]), quote=True)}" rel="noopener noreferrer">许可</a>'
+            f'<form method="post" action="/candidate">{hidden}{page_field}'
             f'<input type="hidden" name="candidate_id" value="{candidate["id"]}">'
             '<label><input type="checkbox" name="permission_confirmed" value="yes">'
             '我已核对来源许可与地点信息，允许持久保存</label>'
@@ -299,7 +318,7 @@ def collection_panel(db, hidden):
             f'<form method="post" action="/collect-osm">{hidden}<button>从 OSM 获取周边候选</button></form>'
             '<p>本机文件定时任务仍支持；查询热度只影响人工复核顺序。</p>'
             '<h3>任务记录</h3><ol>' + (job_rows or '<li>暂无任务</li>') + '</ol>'
-            '<h3>待审核候选</h3><ol>' + (''.join(candidate_rows) or '<li>暂无候选</li>') + '</ol></section>')
+            '<h3>待审核候选</h3>' + navigation + f'<ol start="{offset + 1}">' + (''.join(candidate_rows) or '<li>暂无候选</li>') + '</ol>' + navigation + '</section>')
 
 
 
@@ -402,7 +421,7 @@ def pilot_page(db, token, radius, notice, is_admin, filters, map_config=None):
 </section><div class="query-footnote"><p>中信银行网点和中国银行 ATM 分别使用港中大（深圳）下园、上园的区域代表点。距离为估算，具体入口和开放情况待核实；位置示意图不含道路。</p><p>坐标数据 © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors（ODbL）</a></p></div>
 <section class="surface" id="review"><div class="review-heading"><div><h2 class="section-label">{icon('edit')} 一起，让信息更准确</h2><p>发现地址有误？在地点卡片中提交纠错，审核结果会显示在这里。</p></div>{'<a class="hero-link" href="#import-panel">导入地点 →</a>' if is_admin else ''}</div><div class="review-body"><div class="admin-box" id="admin"><h3>管理工作台</h3>{admin_panel}</div><div class="history-box"><h3>反馈动态</h3>{correction_history(db, hidden, can_review=is_admin)}</div></div></section>{import_panel(hidden) if is_admin else ''}
 {verification_panel}
-{collection_panel(db, hidden) if is_admin else ''}
+{collection_panel(db, hidden, dict(filters, community=str(community['id'])), radius) if is_admin else ''}
 {priority_panel}
 <footer class="footer"><span>邻境 LINJING · 发现身边，连接生活</span><span>本地试点版本 · 修改保存在本机数据库</span></footer></main></div></html>'''
 
@@ -568,7 +587,7 @@ class DemoHandler(BaseHTTPRequestHandler):
         fields = parse_qs(urlsplit(self.path).query)
         radius = parse_radius(fields.get('radius', ['3000' if self.server.pilot else ''])[0])
         notice = NOTICES.get(fields.get('notice', [''])[0], '')
-        if self.server.pilot and 'radius' in fields and 'community' in fields and 'notice' not in fields:
+        if self.server.pilot and 'radius' in fields and 'community' in fields and 'notice' not in fields and 'candidate_page' not in fields:
             selected = pilot_filters(fields)['community']
             if selected:
                 record_query_interest(self.server.db, int(selected))

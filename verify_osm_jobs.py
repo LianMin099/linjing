@@ -15,6 +15,7 @@ from tempfile import TemporaryDirectory
 from collection_jobs import (claim_osm, enqueue_osm, ensure_tables, finish_osm, recover_osm, review_candidate)
 from collect_osm import to_dataset, fetch, CollectionError
 from linjing_db import connect
+from demo_web import collection_panel, pilot_filters
 
 
 def main():
@@ -99,6 +100,31 @@ def main():
         assert claim_osm(db) == third
         recover_osm(db)
         assert db.execute('SELECT status FROM collection_jobs WHERE id=?', (third,)).fetchone()[0] == 'failed'
+        # Show and review every candidate, not just the first 30.
+        import copy
+        allow_next()
+        batch = copy.deepcopy(dataset)
+        batch['places'] = [dict(dataset['places'][0], source_id='node/{}'.format(5000+i),
+                                name='测试候选{:02d}'.format(i)) for i in range(60)]
+        fourth = enqueue_osm(db)
+        assert claim_osm(db) == fourth and finish_osm(db, fourth, batch)
+        assert db.execute('SELECT candidate_count FROM collection_jobs WHERE id=?', (fourth,)).fetchone()[0] == 60
+        first_page = collection_panel(db, '', {'candidate_page':'1'})
+        second_page = collection_panel(db, '', {'candidate_page':'2'})
+        assert '待审核共 60 条' in first_page and '第 1 / 2 页' in first_page
+        assert '第 2 / 2 页' in second_page and 'WGS84 参考坐标' in second_page
+        assert '测试候选59' in first_page and '测试候选00' not in first_page
+        assert '测试候选00' in second_page and '测试候选59' not in second_page
+        assert '第 2 / 2 页' in collection_panel(db, '', {'candidate_page':'999'})
+        assert pilot_filters({'candidate_page':['-1']})['candidate_page'] == '1'
+        assert pilot_filters({'candidate_page':['2']})['candidate_page'] == '2'
+        # Repeated upstream observations must not generate duplicate pending rows.
+        allow_next()
+        fifth = enqueue_osm(db)
+        assert claim_osm(db) == fifth and finish_osm(db, fifth, batch)
+        assert db.execute('SELECT candidate_count FROM collection_jobs WHERE id=?', (fifth,)).fetchone()[0] == 0
+        assert db.execute("SELECT COUNT(*) FROM collection_candidates WHERE status='pending'").fetchone()[0] == 60
+        print('通过：候选 60 条分两页显示、坐标/许可链接、页码边界和重复采集去重。')
         print('通过：外部任务排队、执行、候选审核、限频、失败与重试、重启恢复。使用构造 OSM 响应，无真实网络请求。')
 
 
