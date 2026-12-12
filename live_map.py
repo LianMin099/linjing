@@ -154,12 +154,8 @@ def map_widget(community, rows, radius, config, fallback, school=None, nearby_ho
         content.className = 'live-pin ' + point.kind;
         content.textContent = point.kind === 'community' ? (i === 0 ? '家' : '区') : String(i);
         content.setAttribute('aria-label', '查看 ' + point.name);
-        // A branch may share the community reference point. Offset only its icon.
-        const shared = point.kind !== 'community' && data.points.some(other =>
-          other.kind === 'community' && other.position[0] === point.position[0] &&
-          other.position[1] === point.position[1]);
         const marker = new AMap.Marker({position:positions[i], content:content, anchor:'center',
-          offset:new AMap.Pixel(shared ? 36 : 0, 0), title:point.name});
+          offset:new AMap.Pixel(0, 0), title:point.name});
         marker.on('click', () => {
           showInfo(point,i);
           status.textContent = point.name + ' · 区域参考点，具体入口待核实';
@@ -198,8 +194,27 @@ def map_widget(community, rows, radius, config, fallback, school=None, nearby_ho
           button.type='button'; button.textContent=point.name; button.onclick=()=>showInfo(point,i); entry.append(button); boxList.append(entry);
         });
       }
+      function separateMarkers() {
+        const occupied = [];
+        data.points.forEach((point, i) => {
+          if (!visible(point, i)) return;
+          const pixel = map.lngLatToContainer(new AMap.LngLat(...positions[i]));
+          const x = pixel.getX(), y = pixel.getY();
+          let offset = 0;
+          // Fit the 32px buttons in a horizontal row with a small gap.
+          while (occupied.some(([left, top]) => Math.abs(left - (x + offset)) < 36 &&
+                                                Math.abs(top - y) < 36)) {
+            offset = offset > 0 ? -offset : 36 - offset;
+          }
+          occupied.push([x + offset, y]);
+          markers[i].setOffset(new AMap.Pixel(offset, 0));
+        });
+      }
+      map.on('zoomend', separateMarkers);
+      map.on('moveend', separateMarkers);
       function setLayer() {
         markers.forEach((marker,i)=>{if(visible(data.points[i],i)) marker.show(); else marker.hide();});
+        separateMarkers();
         info.close(); matchingBox();
       }
       function clearBox() {
