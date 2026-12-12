@@ -186,6 +186,9 @@ def location_diagram(community, rows, radius):
     for number, row in enumerate(rows, 1):
         x = center + (row['longitude'] - community['longitude']) * meters_per_degree * longitude_scale * scale
         y = center - (row['latitude'] - community['latitude']) * meters_per_degree * scale
+        if x == center and y == center:
+            markers.append('<line x1="150" y1="150" x2="150" y2="128" stroke="#8871cd"/>')
+            y -= 22
         color = '#8871cd' if row['kind'] == 'bank' else '#c99c5d'
         name = escape(row['name'], quote=True)
         markers.append(f'<a href="#place-{row["id"]}" aria-label="查看 {name} 的详情">'
@@ -259,6 +262,14 @@ def place_detail_html(place, fields):
                    for key, label in fields.items())
 
 
+def distance_label(meters):
+    if meters == 0:
+        return '同一参考点'
+    if meters < 5:
+        return '不足 5 米'
+    return f'{meters / 1000:.2f} 公里'
+
+
 def community_links(db, place):
     if place['kind'] != 'bank':
         return ''
@@ -267,7 +278,7 @@ def community_links(db, place):
         return '<details><summary>查看网点周边小区</summary><p>3 公里内暂无已入库小区。</p></details>'
     links = ''.join(
         f'<li><a href="/?community={item["id"]}&radius=3000&kind=all">{escape(item["name"])}</a>'
-        f' · {item["distance_m"] / 1000:.2f} 公里（直线估算）'
+        f' · {distance_label(item["distance_m"])}（直线估算）'
         f'<details><summary>小区资料</summary><ul>{place_detail_html(item, COMMUNITY_FIELDS)}</ul></details></li>'
         for item in matches)
     return f'<details><summary>网点周边小区（{len(matches)}）</summary><ul>{links}</ul></details>'
@@ -448,10 +459,10 @@ def pilot_page(db, token, radius, notice, is_admin, filters, map_config=None):
         f'<li class="place-result" id="place-{row["id"]}" tabindex="-1">'
         f'<div class="place-head"><span class="place-symbol {row["kind"]}">{icon("bank")}</span>'
         f'<div class="place-title"><strong>{escape(row["name"])}</strong><div class="place-type">地点 {number:02d} · {"ATM 自助设备" if row["kind"] == "atm" else "银行服务网点"}</div></div>'
-        f'<span class="place-distance">{row["distance_m"] / 1000:.2f}<small>公里 · 直线估算</small></span></div>'
+        f'<span class="place-distance">{distance_label(row["distance_m"])}<small>直线估算</small></span></div>'
         f'<p class="place-address">{escape(row["address"])}</p>'
         f'<div class="place-meta"><span class="badge {row["kind"]}-badge">{"ATM" if row["kind"] == "atm" else "银行网点"}</span>'
-        f'<span class="badge">版本 {row["version"]}{" · 本机修订" if row["version"] > 1 else ""}</span></div>'
+        f'<span class="badge">版本 {row["version"]}</span></div>'
         f'<p class="verification-state">{verification_state(row, checks.get(row["id"]))}</p>'
         + f'<details><summary>网点服务资料</summary><ul>{place_detail_html(row, BANK_FIELDS)}</ul></details>'
         + verification_evidence(checks.get(row['id']))

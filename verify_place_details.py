@@ -88,10 +88,10 @@ def verify_reviewed_expansion():
         ensure_tables(db)
         seed=json.loads((root/'samples/pilot_osm.json').read_text(encoding='utf-8'))
         import_dataset(db,*validate_dataset(seed),seed_only=True)
-        assert seed_reviewed_expansion(db,root)==21
-        assert dict(db.execute('SELECT kind,COUNT(*) FROM places GROUP BY kind').fetchall()) == {'community':27,'bank':2,'atm':1}
-        assert db.execute("SELECT COUNT(*) FROM places WHERE version!=1").fetchone()[0]==0
-        assert len(latest_verifications(db))==21
+        assert seed_reviewed_expansion(db,root)==25
+        assert dict(db.execute('SELECT kind,COUNT(*) FROM places GROUP BY kind').fetchall()) == {'community':27,'bank':5,'atm':2}
+        assert db.execute("SELECT COUNT(*) FROM places WHERE version=2").fetchone()[0]==3
+        assert len(latest_verifications(db))==28
         assert db.execute('SELECT COUNT(*) FROM corrections').fetchone()[0]==0
         assert db.execute('SELECT COUNT(*) FROM facility_feedback').fetchone()[0]==0
         assert db.execute('SELECT COUNT(*) FROM collection_candidates').fetchone()[0]==0
@@ -100,10 +100,47 @@ def verify_reviewed_expansion():
         assert '27 个小区' in html and '资料来源已核对' in html and 'OSM区域代表点' in html
         with db: db.execute('UPDATE places SET version=2 WHERE id=?',(chosen,))
         assert seed_reviewed_expansion(db,root)==0 and chosen not in latest_verifications(db)
-        assert db.execute('SELECT COUNT(*) FROM place_verifications').fetchone()[0]==21
-        print('通过：21 条已有公开资料佐证的 OSM 小区扩充，30 条干净库存，启动重入不覆盖或重复核验。')
+        assert db.execute('SELECT COUNT(*) FROM place_verifications').fetchone()[0]==28
+        print('通过：34 条库存，28 条当前版本资料核对记录，启动重入不覆盖或重复核验。')
+
+
+def verify_existing_pilot():
+    from run_pilot import seed_reviewed_expansion
+    from linjing_db import record_verification
+    root = Path(__file__).parent
+    samples = root / 'samples'
+    seed = json.loads((samples / 'pilot_osm.json').read_text(encoding='utf-8'))
+    expansion = json.loads((samples / 'finals_reviewed_osm.json').read_text(encoding='utf-8'))
+    old = [row for row in expansion['places'] if row['kind'] == 'community']
+    for row in old:
+        row.pop('amenity', None)
+    with closing(connect(':memory:')) as db:
+        ensure_tables(db)
+        import_dataset(db, *validate_dataset(seed))
+        import_dataset(db, *validate_dataset(dict(expansion, places=old)))
+        home = db.execute("SELECT id FROM places WHERE name='颐安·都会中央3期'").fetchone()[0]
+        record_verification(db, home, 'source_checked',
+            'https://www.lg.gov.cn/xxgk/zwgk/xzzf/ssjygk/ccjgqkgs/content/post_10129618.html',
+            '卫生抽查公示包含三期物业地址红棉路211号；仅作核对依据。 坐标为OSM区域代表点，非实地核验。')
+        with db:
+            db.execute("UPDATE places SET version=2, address='人工修订' WHERE name='中信银行深圳港中大支行'")
+        assert seed_reviewed_expansion(db, root) == 4
+        assert db.execute("SELECT COUNT(*) FROM places WHERE address='人工修订' AND version=2").fetchone()[0] == 1
+        assert '荷坳支行' in db.execute('SELECT amenity FROM places WHERE id=?', (home,)).fetchone()[0]
+        filters = pilot_filters({'community': [str(home)], 'kind': ['bank']})
+        html = pilot_page(db, 'test', 3000, '', False, filters, {'js_key': 'test', 'web_key': 'test'})
+        assert '0755-28696048' in html and '同一参考点' in html and 'id="live-map"' in html
+        assert '0755-82816788' in html and '0755-28407465' in html
+        assert '中信银行 ATM（港中大深圳上园）' not in html
+        filters = pilot_filters({'community': [str(home)], 'kind': ['atm']})
+        html = pilot_page(db, 'test', 3000, '', False, filters)
+        assert '中信银行 ATM（港中大深圳上园）' in html and '0755-28696048' not in html
+        changes = db.total_changes
+        assert seed_reviewed_expansion(db, root) == 0 and db.total_changes == changes
+        print('通过：原 30 条升级、已有修订保护、同点提示、银行与 ATM 分筛、再次加载零写入。')
 
 
 if __name__ == '__main__':
     main()
     verify_reviewed_expansion()
+    verify_existing_pilot()

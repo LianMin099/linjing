@@ -154,7 +154,12 @@ def map_widget(community, rows, radius, config, fallback, school=None, nearby_ho
         content.className = 'live-pin ' + point.kind;
         content.textContent = point.kind === 'community' ? (i === 0 ? '家' : '区') : String(i);
         content.setAttribute('aria-label', '查看 ' + point.name);
-        const marker = new AMap.Marker({position:positions[i], content:content, anchor:'center', title:point.name});
+        // A branch may share the community reference point. Offset only its icon.
+        const shared = point.kind !== 'community' && data.points.some(other =>
+          other.kind === 'community' && other.position[0] === point.position[0] &&
+          other.position[1] === point.position[1]);
+        const marker = new AMap.Marker({position:positions[i], content:content, anchor:'center',
+          offset:new AMap.Pixel(shared ? 36 : 0, 0), title:point.name});
         marker.on('click', () => {
           showInfo(point,i);
           status.textContent = point.name + ' · 区域参考点，具体入口待核实';
