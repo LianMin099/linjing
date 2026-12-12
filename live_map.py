@@ -156,7 +156,8 @@ def map_widget(community, rows, radius, config, fallback, school=None, nearby_ho
         content.setAttribute('aria-label', '查看 ' + point.name);
         const marker = new AMap.Marker({position:positions[i], content:content, anchor:'center',
           offset:new AMap.Pixel(0, 0), title:point.name});
-        marker.on('click', () => {
+        content.addEventListener('click', event => {
+          event.stopPropagation();
           showInfo(point,i);
           status.textContent = point.name + ' · 区域参考点，具体入口待核实';
         });
