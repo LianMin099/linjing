@@ -249,9 +249,9 @@ def location_diagram(community, rows, radius):
         x = center + (row['longitude'] - community['longitude']) * meters_per_degree * longitude_scale * scale
         y = center - (row['latitude'] - community['latitude']) * meters_per_degree * scale
         if x == center and y == center:
-            markers.append('<line x1="150" y1="150" x2="150" y2="128" stroke="#2563eb"/>')
+            markers.append('<line x1="150" y1="150" x2="150" y2="128" stroke="#285e51"/>')
             y -= 22
-        color = '#2563eb' if row['kind'] == 'bank' else '#c99c5d'
+        color = '#285e51' if row['kind'] == 'bank' else '#c99c5d'
         name = escape(row['name'], quote=True)
         markers.append(f'<a href="#place-{row["id"]}" aria-label="查看 {name} 的详情">'
                        f'<g data-kind="{row["kind"]}"><title>{name}</title>'
@@ -265,10 +265,10 @@ def location_diagram(community, rows, radius):
         <circle cx="150" cy="150" r="122" fill="#e4efff" stroke="#93bcf8" stroke-dasharray="4 4"/><circle cx="150" cy="150" r="61" fill="none" stroke="#b6d1f5" stroke-dasharray="3 4"/>
         <path d="M28 150h244 M150 28v244" stroke="#b6d1f5"/>
         <text x="150" y="19">↑ 北</text>
-        <circle cx="150" cy="150" r="7" fill="#0d9488"/>
+        <circle cx="150" cy="150" r="7" fill="#253430"/>
         {''.join(markers)}
       </svg>
-      <figcaption>中心绿点为小区，蓝色为银行，金色为 ATM。虚线圆表示 {radius:,} 米查询范围。点编号可查看地点详情。位置来自样本参考坐标，图中不含道路。</figcaption>
+      <figcaption>中心深色点为小区，绿色为银行，金色为 ATM。虚线圆表示 {radius:,} 米查询范围。点编号可查看地点详情。位置来自样本参考坐标，图中不含道路。</figcaption>
     </figure>'''
 
 
@@ -643,10 +643,12 @@ def pilot_page(db, token, radius, notice, is_admin, filters, map_config=None):
     school = [school_row['school_longitude'], school_row['school_latitude']] if school_row else None
     results = ''.join(
         f'<li class="place-result" id="place-{row["id"]}" tabindex="-1">'
-        f'<div class="place-head"><span class="place-symbol {row["kind"]}">{icon("bank")}</span>'
-        f'<div class="place-title"><strong>{escape(row["name"])}</strong><div class="place-type">地点 {number:02d} · {"ATM 自助设备" if row["kind"] == "atm" else "银行服务网点"}</div></div>'
-        f'<span class="place-distance">{distance_label(row["distance_m"])}<small>直线估算</small></span></div>'
-        f'<p class="place-address">{escape(row["address"])}</p>'
+        f'<button class="locate-place" type="button" aria-label="定位 {escape(row["name"])}"><span class="num {row["kind"]}">{number}</span>'
+        f'<span class="place-title"><strong>{escape(row["name"])}</strong><span>{escape(row["address"])}</span></span>'
+        f'<span class="place-distance">{distance_label(row["distance_m"])}</span></button>'
+        f'<button class="more" data-open="detail-{row["id"]}" aria-label="查看{escape(row["name"])}详情">详情</button>'
+        f'<dialog id="detail-{row["id"]}"><form method="dialog"><button class="plain">关闭 ×</button></form>'
+        f'<h2>{escape(row["name"])}</h2><p>{escape(row["address"])}</p>'
         f'<div class="place-meta"><span class="badge {row["kind"]}-badge">{"ATM" if row["kind"] == "atm" else "银行网点"}</span>'
         f'<span class="badge">版本 {row["version"]}</span></div>'
         f'<p class="verification-state">{verification_state(row, checks.get(row["id"]))}</p>'
@@ -660,27 +662,40 @@ def pilot_page(db, token, radius, notice, is_admin, filters, map_config=None):
         '<button>提交纠错</button></form></details>'
         + f'<details><summary>报告疑似停业</summary><form method="post" action="/facility-feedback">{hidden}'
         f'<input type="hidden" name="place_id" value="{row["id"]}"><input type="hidden" name="feedback_kind" value="closure">'
-        '<label>停业依据<input name="description" maxlength="200" required></label><button>提交停业反馈</button></form></details></li>'
+        '<label>停业依据<input name="description" maxlength="200" required></label><button>提交停业反馈</button></form></details></dialog></li>'
         for number, row in enumerate(page_rows, 1)
     )
     total = inventory.get('bank',0)+inventory.get('atm',0)
-    return render(f"""<section class="surface search">
-<form class="filters" method="get" action="/"><label>所在小区<select name="community">{community_options}</select></label><label>探索范围<select name="radius">{options}</select></label><label>设施类型<select name="kind">{kind_options}</select></label><label>排序<select name="sort">{sort_options}</select></label><button>{icon('search')}查已入库地点</button></form>
-    <details><summary>所选小区资料 · {escape(community['name'])}</summary><p>{escape(community["address"])}</p><ul>{place_detail_html(community, COMMUNITY_FIELDS)}</ul><p>{verification_state(community, checks.get(community["id"]))}</p>{verification_evidence(checks.get(community["id"]))}{place_sources(references.get(community["id"]))}
-    <p>试点样本按学校历史参考点（WGS84 114.210700, 22.687940）选取，筛选距离按小区代表点计算。</p></details></section>
-    <div class="explorer">
-    <div class="map-panel surface"><div class="row"><h2>{icon('compass')} 周边分布</h2><small>{escape(community['name'])} · {radius:,} 米</small></div>
+    return render(f"""<div class="atlas">
+    <div class="finder">
+    <div class="find-top"><h1>探索周边</h1><button class="text-btn" data-open="about">{icon('info')} 查询说明</button></div>
+    <form class="filters" action="/" method="get">
+      <label>{icon("pin")}<select name="community" aria-label="所在小区">{community_options}</select></label>
+      <button aria-label="查已入库地点" title="查已入库地点">{icon("search")}</button>
+      <div class="tune"><select aria-label="范围" name="radius">{options}</select><select aria-label="设施" name="kind">{kind_options}</select><select aria-label="排序" name="sort">{sort_options}</select></div>
+    </form>
+    <dialog id="community-info"><form method="dialog"><button class="plain">关闭 ×</button></form>
+      <h2>{escape(community['name'])}</h2><p>{escape(community["address"])}</p><ul>{place_detail_html(community, COMMUNITY_FIELDS)}</ul><p>{verification_state(community, checks.get(community["id"]))}</p>{verification_evidence(checks.get(community["id"]))}{place_sources(references.get(community["id"]))}</dialog>
+    <div class="modes"><button id="saved-mode" aria-pressed="true">附近网点</button><button id="live-mode" aria-pressed="false" disabled title="需在线地图">高德实时</button>
+    <button id="mobile-switch" type="button">查看地图</button></div>
+    <section class="saved-places" id="saved-places">
+    <div class="caption"><span>当前结果 · {len(rows)} 处</span><span>直线距离</span></div>
+    {('<ul class="results-list">' + results + '</ul>') if results else '<div class="empty"><strong>附近没有匹配的网点</strong><p>试试扩大范围或切换设施类型。</p></div>'}
+    {bank_nav}</section>
+    <section id="amap-live-results" hidden><div id="live-slot"></div><div class="caption"><span id="amap-live-count"></span><span>仅临时展示</span></div>
+      <div id="amap-live-pager" hidden><button type="button" id="amap-prev-page">上一页</button><span id="amap-page-label"></span><button type="button" id="amap-next-page">下一页</button></div>
+    </section>
+    <div class="finder-foot"><button data-open="community-info" class="text-btn">{icon("grid")} 所选小区资料</button><span>共收录 {total} 处网点</span></div>
+    </div>
+    <section class="canvas" aria-label="周边地图">
     <div class="map-shell">{map_widget(community,page_rows,radius,map_config,location_diagram(community,page_rows,radius),school,nearby_homes)}</div>
-    <div class="legend"><span>所选小区</span><span>银行网点</span><span>ATM</span></div></div>
-    <div class="list-column">
-<section id="amap-live-results" hidden><h3>高德实时结果 <span id="amap-live-count" class="count"></span></h3><p>学校周边 3 公里 · 仅本次搜索显示的候选</p><div id="amap-live-pager" hidden><button type="button" id="amap-prev-page">上一页</button><span id="amap-page-label"></span><button type="button" id="amap-next-page">下一页</button></div></section>
-    <section class="saved-places" id="saved-places"><div class="row"><h2>收录网点 <span class="count">共 {total} 处</span></h2><small>当前结果 · {len(rows)} 处</small></div>
-    <p>银行 {counts['bank']} 家 · ATM {counts['atm']} 台 · 直线距离</p>
-{('<ul class="results-list">' + results + '</ul>') if results else '<div class="empty">' + icon('search') + '<strong>附近还没有匹配的网点</strong><p>试试扩大探索范围，或选择其他设施类型。</p></div>'}
-
-    {bank_nav}</section></div></div>
+    <div class="legend"><span>所选小区</span><span>银行</span><span>ATM</span></div>
+    <button id="back-list">返回列表</button></section></div>
+    <dialog id="about"><form method="dialog"><button class="plain">关闭 ×</button></form>
+    <h2>查询说明</h2><p>选择小区或调整筛选条件后自动查询。点网点名称定位，点详情查看服务资料和提交纠错。</p>
+    <p>附近网点按距小区代表点的直线距离筛选。高德实时搜索以学校周边 3 公里为范围。学校参考点（WGS84 114.210700, 22.687940）不代表校门。</p>
     <footer>试点库现有 {inventory.get('community', 0)} 个小区、{inventory.get('bank', 0)} 家银行、{inventory.get('atm', 0)} 台 ATM；尚未覆盖周边全部地点。地图银行标记与当前页同步。
-    <br>港中大（深圳）银行及 ATM 以园区代表点定位，入口与开放情况待确认。坐标 © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors（ODbL）</a></footer>""")
+    <br>港中大（深圳）银行及 ATM 以园区代表点定位，入口与开放情况待确认。坐标 © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors（ODbL）</a></footer></dialog>""")
 
 
 class LocalDemoServer(HTTPServer):

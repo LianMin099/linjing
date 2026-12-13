@@ -60,18 +60,19 @@ def map_widget(community, rows, radius, config, fallback, school=None, nearby_ho
     return '''<div id="live-map" aria-label="周边高德地图"></div>
 <p id="map-status" class="map-status" role="status">正在加载高德地图…</p>
 <div id="map-tools" hidden>
+<button type="button" id="zoom-in" aria-label="放大">＋</button><button type="button" id="zoom-out" aria-label="缩小">−</button>
 <button type="button" id="map-reset">重置地图</button>
-<label>入库图层 <select id="map-layer"><option value="default">当前查询</option><option value="all">银行和小区</option><option value="bank">仅银行和 ATM</option><option value="community">仅小区</option></select></label>
+<details id="layers"><summary>图层与框选</summary><label>入库图层 <select id="map-layer"><option value="default">当前查询</option><option value="all">银行和小区</option><option value="bank">仅银行和 ATM</option><option value="community">仅小区</option></select></label>
 <button type="button" id="map-box">框选地点</button><button type="button" id="map-box-clear">清除框选</button>
-<p id="map-box-status" role="status">图层和框选只作用于当前查询范围内的入库标记，不改变地点列表；高德临时候选独立显示。</p><ul id="map-box-list"></ul>
+<p id="map-box-status" role="status">图层和框选只作用于当前查询范围内的入库标记，不改变地点列表；高德临时候选独立显示。</p><ul id="map-box-list"></ul></details>
 </div>
 <div id="amap-live-search" hidden>
-<h4>高德实时查找</h4>
-<p>按学校周边 3 公里临时查看高德地点。结果由高德直接显示，不计入邻境已入库数量。</p>
+
+<p>搜索学校周边 3 公里内的地点</p>
 <button type="button" data-amap-search="银行">查银行</button>
 <button type="button" data-amap-search="住宅小区">查小区</button>
-<button type="button" id="amap-search-clear">清除实时结果</button>
-<p id="amap-search-status" role="status">点击按钮后开始搜索。</p>
+<button type="button" id="amap-search-clear">清除</button>
+<p id="amap-search-status" role="status"></p>
 <div id="amap-search-results"></div>
 </div>
 <details id="map-fallback"><summary>查看离线位置示意图</summary>''' + fallback + '''</details>
@@ -88,6 +89,8 @@ def map_widget(community, rows, radius, config, fallback, school=None, nearby_ho
     status.textContent = message + '，仍可使用下方示意图和地点列表。';
     document.getElementById('live-map').hidden = true;
     fallback.open = true;
+    document.getElementById('live-mode').hidden=true;
+    document.querySelector('.canvas').classList.add('offline');
     if (map) map.destroy();
   }
   const timer = setTimeout(() => fail('地图加载超时，请检查网络或地图配置'), 45000);
@@ -126,9 +129,9 @@ def map_widget(community, rows, radius, config, fallback, school=None, nearby_ho
       ]);
       const positions = converted.slice(0, data.points.length);
       if (finished) return;
-      map = new AMap.Map('live-map', {center: positions[0], zoom: 14, viewMode: '2D'});
+      map = new AMap.Map('live-map', {center: positions[0], zoom: 14, viewMode: '2D',scrollWheel:false});
       const circle = new AMap.Circle({center:positions[0], radius:data.radius,
-        strokeColor:'#2563eb', strokeWeight:1, fillColor:'#2563eb', fillOpacity:0.08});
+        strokeColor:'#286b56', strokeWeight:1, fillColor:'#286b56', fillOpacity:0.035});
       map.add(circle);
       const markers = [];
       const info = new AMap.InfoWindow({autoMove:false,offset:new AMap.Pixel(0,-18)});
@@ -151,8 +154,12 @@ def map_widget(community, rows, radius, config, fallback, school=None, nearby_ho
         panel.append(title,address,note);
         const card = document.getElementById('place-' + point.id);
         if (card) {
-          const button = document.createElement('button'); button.type='button'; button.textContent='查看地点卡片';
-          button.onclick = () => {location.hash=card.id;card.scrollIntoView({block:'nearest'}); card.focus({preventScroll:true});}; panel.append(button);
+          document.querySelectorAll('.place-result').forEach(el=>el.classList.toggle('selected',el===card));
+          const list=card.parentNode;
+          if(card.offsetTop<list.scrollTop || card.offsetTop+card.offsetHeight>list.scrollTop+list.clientHeight)
+            list.scrollTop=card.offsetTop;
+          const button = document.createElement('button'); button.type='button'; button.textContent='查看详情';
+          button.onclick = () => card.querySelector('[data-open]').click(); panel.append(button);
         } else if (point.kind === 'community') {
           const link = document.createElement('a'); link.textContent='查询该小区周边';
           link.href='/?'+new URLSearchParams({community:String(point.id),radius:String(data.radius),kind:'all'}); panel.append(link);
@@ -177,18 +184,19 @@ def map_widget(community, rows, radius, config, fallback, school=None, nearby_ho
         if (card) {
           card.onmouseenter = () => content.classList.add('hot');
           card.onmouseleave = () => content.classList.remove('hot');
-          const locate = document.createElement('button');
-          locate.type = 'button'; locate.className = 'locate-place'; locate.textContent = '在地图中查看';
+          const locate = card.querySelector('.locate-place');
           locate.onclick = () => {
             if(!visible(point,i)){layer.value='default';setLayer();}
             map.setZoomAndCenter(16, positions[i],true);
-            document.getElementById('live-map').scrollIntoView({block:'center'});
+            document.body.classList.add('show-map');
             status.textContent = point.name + ' · 区域参考点，具体入口待核实';
             showInfo(point,i);
           };
-          card.appendChild(locate);
+
         }
       });
+      document.getElementById('zoom-in').onclick=()=>map.zoomIn();
+      document.getElementById('zoom-out').onclick=()=>map.zoomOut();
       const reset = document.getElementById('map-reset');
       const layer = document.getElementById('map-layer');
       const boxStatus = document.getElementById('map-box-status');
@@ -240,7 +248,7 @@ def map_widget(community, rows, radius, config, fallback, school=None, nearby_ho
       document.getElementById('map-box-clear').onclick = clearBox;
       document.getElementById('map-box').onclick = () => {
         if (loadingTool) return;
-        function draw() {clearBox(); tool.rectangle({strokeColor:'#163b65',fillColor:'#2563eb',fillOpacity:.12}); boxStatus.textContent='在地图上按住鼠标拖出矩形。';}
+        function draw() {clearBox(); tool.rectangle({strokeColor:'#163b65',fillColor:'#286b56',fillOpacity:.12}); boxStatus.textContent='在地图上按住鼠标拖出矩形。';}
         if(tool) {draw(); return;}
         loadingTool=true; boxStatus.textContent='正在加载框选工具…';
         const toolTimeout=setTimeout(()=>{if(loadingTool){loadingTool=false; boxStatus.textContent='框选工具加载超时，可稍后重试。';}},10000);
@@ -266,11 +274,35 @@ def map_widget(community, rows, radius, config, fallback, school=None, nearby_ho
         const nextPage = document.getElementById('amap-next-page');
         const pageLabel = document.getElementById('amap-page-label');
         const searchButtons = [...document.querySelectorAll('[data-amap-search]')];
+        document.getElementById('live-slot').append(livePanel);
         liveResults.insertBefore(resultPanel, pager);
+        const liveTab=document.getElementById('live-mode'), savedTab=document.getElementById('saved-mode');
+        liveTab.disabled=false;
+        function switchMode(live){
+          liveTab.setAttribute('aria-pressed',live);
+          savedTab.setAttribute('aria-pressed',!live);
+          liveResults.hidden=!live;
+          document.getElementById('saved-places').hidden=live;
+          document.querySelector('.finder').classList.toggle('real',live);
+          document.body.classList.remove('show-map');
+          info.close();
+          document.getElementById('layers').open=false;
+          if(live){clearBox();markers.forEach(marker=>marker.hide());map.remove(circle);}
+          else map.add(circle);
+        }
+        liveTab.onclick=()=>{if(!liveResults.hidden)return;switchMode(true); if(!activeKeyword&&!searchButtons[0].disabled)search('银行',1);};
+        savedTab.onclick=()=>{if(liveResults.hidden)return;switchMode(false);document.getElementById('amap-search-clear').click();};
         let searchMarkers = [];
         let schoolCenter = converted[data.points.length];
         let activeKeyword = '', currentPage = 0, totalPages = 0, requestId = 0;
         livePanel.hidden = false;
+        const restore = reset.onclick;
+        reset.onclick=()=>{
+          if(liveResults.hidden)return restore();
+          info.close();
+          if(searchMarkers.length)map.setFitView(searchMarkers,true,[36,36,36,36],16);
+          else map.setZoomAndCenter(14,schoolCenter,true);
+        };
         function clearResults() {
           map.remove(searchMarkers);
           searchMarkers = [];
@@ -280,7 +312,8 @@ def map_widget(community, rows, radius, config, fallback, school=None, nearby_ho
           const thisRequest = ++requestId;
           searchButtons.forEach(button => { button.disabled = true; });
           prevPage.disabled = true; nextPage.disabled = true;
-          info.close(); clearResults(); liveResults.hidden = true;
+          info.close(); clearResults(); pager.hidden=true; liveCount.textContent='';
+          markers.forEach(marker=>marker.hide());
           searchStatus.textContent = '正在查询学校附近的' + keyword + '（第 ' + page + ' 页）…';
           try {
             const query = new URLSearchParams({location:schoolCenter.join(','), radius:'3000',
@@ -296,21 +329,26 @@ def map_widget(community, rows, radius, config, fallback, school=None, nearby_ho
                 const point = String(poi.location || '').split(',').map(Number);
                 const item = document.createElement('button'); item.type='button';
                 item.className = 'amap-result';
-                const title = document.createElement('strong'); title.textContent = name;
+                const title = document.createElement('strong'); title.textContent = (resultPanel.children.length+1)+' · '+name;
                 const detail = document.createElement('span'); detail.textContent = address;
                 item.append(title, detail); resultPanel.append(item);
                 if (point.length === 2 && point.every(Number.isFinite)) {
-                  const marker = new AMap.Marker({position:point, title:name});
+                  const badge=document.createElement('button');
+                  badge.className='live-pin'; badge.type='button';
+                  badge.textContent=String(resultPanel.children.length);
+                  badge.setAttribute('aria-label',name);
+                  const marker = new AMap.Marker({position:point, title:name,content:badge,anchor:'center'});
                   marker.on('click', () => {
                     resultPanel.querySelectorAll('.active').forEach(el=>el.classList.remove('active'));
-                    item.classList.add('active'); item.scrollIntoView({block:'nearest'});
-                    searchStatus.textContent = name + ' · 高德实时候选'; });
+                    item.classList.add('active'); resultPanel.scrollTop=item.offsetTop;
+                    document.body.classList.remove('show-map');
+                    searchStatus.textContent = ''; });
                   map.add(marker); searchMarkers.push(marker);
                   item.onmouseenter = () => marker.setTop?.(true);
                   item.onmouseleave = () => marker.setTop?.(false);
                   item.onclick = () => {
                     map.setZoomAndCenter(16, point,true);
-                    document.getElementById('live-map').scrollIntoView({block:'center'});
+                    document.body.classList.add('show-map');
                     const panel=document.createElement('div'); panel.className='map-popup';
                     panel.append(title.cloneNode(true),detail.cloneNode(true));
                     openPanel(panel,point);
@@ -319,20 +357,21 @@ def map_widget(community, rows, radius, config, fallback, school=None, nearby_ho
                   item.disabled=true;
                 }
             }
+            if(!result.pois.length)resultPanel.textContent='没有找到匹配地点';
             if(searchMarkers.length)map.setFitView(searchMarkers,true,[36,36,36,36],16);
             status.textContent='学校周边 · 高德实时候选 '+result.pois.length+' 条';
             const reportedTotal = Number.parseInt(result.count, 10);
             const total = Number.isFinite(reportedTotal) && reportedTotal >= 0 ? reportedTotal : result.pois.length;
             activeKeyword = keyword; currentPage = page;
             totalPages = Math.max(1, Math.ceil(total / 10));
-            liveCount.textContent = '接口约 ' + String(total) + ' 条';
+            liveCount.textContent = '约 ' + String(total) + ' 条';
             pageLabel.textContent = '第 ' + page + ' / ' + totalPages + ' 页 · 本页 ' + result.pois.length + ' 条';
             pager.hidden = totalPages <= 1;
             prevPage.disabled = page <= 1;
             nextPage.disabled = page >= totalPages;
-            searchStatus.textContent = '本页显示 ' + result.pois.length + ' 条高德实时候选；未加入邻境数据库。';
+            searchStatus.textContent = '';
             liveResults.hidden = false;
-            liveResults.scrollIntoView({block:'start'});
+            resultPanel.scrollTop=0;
           } catch (_) {
             if (thisRequest === requestId)
               searchStatus.textContent = '学校坐标转换或地点搜索失败，请检查服务权限或稍后再试。';
@@ -350,18 +389,19 @@ def map_widget(community, rows, radius, config, fallback, school=None, nearby_ho
         document.getElementById('amap-search-clear').onclick = () => {
           ++requestId;
           clearResults();
-          liveResults.hidden = true;
+          info.close(); liveCount.textContent='';
           pager.hidden = true;
           activeKeyword = ''; currentPage = 0; totalPages = 0;
           searchButtons.forEach(button => { button.disabled = false; });
-          status.textContent='地图已重置 · 显示收录地点'; searchStatus.textContent = '已清除实时结果。';
+          status.textContent='地图已重置 · 显示收录地点'; searchStatus.textContent = '已清除。';
           reset.onclick();
+          if(!liveResults.hidden)markers.forEach(marker=>marker.hide());
         };
       }
       map.on('complete', () => {
         if (finished) return;
         finished = true; clearTimeout(timer);
-        status.textContent = '地图已加载 · 可拖动、滚轮缩放；点编号查看详情。位置为区域参考点。';
+        status.textContent = '地图已加载 · 点击编号查看详情。位置为区域参考点。';
         document.getElementById('map-tools').hidden = false;
       });
       reset.onclick();
