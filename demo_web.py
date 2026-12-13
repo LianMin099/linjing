@@ -19,7 +19,8 @@ import webbrowser
 
 from map_config import load_config
 from live_map import map_widget, proxy_response
-from ui_assets import PILOT_CSS, CITY_ART, icon
+from ui_assets import icon, shell, PUBLIC, ADMIN
+from datetime import datetime, timedelta, timezone
 from demo_workflow import seed_demo
 from collection_jobs import (create_file_job, create_upload_job, ensure_tables,
                              review_candidate, run_due_jobs, run_job, enqueue_osm,
@@ -52,16 +53,19 @@ def form_fields(token, radius, filters=None):
                    for name, value in values.items())
 
 
-def correction_history(db, hidden, can_review):
+def correction_history(db, hidden, can_review, filters=None):
     records = []
-    pending = 0
-    for row in db.execute('''
+    pending = db.execute("SELECT COUNT(*) FROM corrections WHERE status='pending'").fetchone()[0]
+    entries = db.execute('''
         SELECT corrections.*, places.name FROM corrections
-        JOIN places ON places.id = corrections.place_id ORDER BY corrections.id DESC
-    '''):
+        JOIN places ON places.id = corrections.place_id ORDER BY (corrections.status='pending') DESC, corrections.id DESC
+    ''').fetchall()
+    nav = ''
+    if filters:
+        entries, nav = paginate(entries,filters,'history_page')
+    for row in entries:
         buttons = ''
-        if row['status'] == 'pending':
-            pending += 1
+
         if can_review and row['status'] == 'pending':
             buttons = (f'<form method="post" action="/review">{hidden}'
                        f'<input type="hidden" name="id" value="{row["id"]}">'
@@ -71,7 +75,7 @@ def correction_history(db, hidden, can_review):
                        f'<span>{escape(row["old_address"])} → {escape(row["proposed_address"])}</span><br>'
                        f'<small>依据：{escape(row["reason"])}</small>{buttons}</li>')
     history = '<ul>' + ''.join(records) + '</ul>' if records else '<p>还没有纠错记录。</p>'
-    return f'<p>待审核：{pending} 条</p>' + history
+    return f'<p>待审核：{pending} 条</p>' + history + nav
 
 
 def page(db, token, radius, searched, notice=''):
@@ -130,8 +134,17 @@ def pilot_filters(fields):
     def positive(name, fallback=''):
         val=fields.get(name,[fallback])[0]
         return val if val.isascii() and val.isdigit() and len(val)<=7 and int(val)>0 else fallback
+    view = fields.get('view', ['explore'])[0]
+    category = fields.get('category', [''])[0]
     return {
+        'view':view if view in PUBLIC or view in ADMIN else 'explore',
+        'page':positive('page','1'),
+        'q':fields.get('q',[''])[0].strip()[:60],
+        'category':category if category in ('bank','atm','community') else '',
+        'job_state':fields.get('job_state',[''])[0] if fields.get('job_state',[''])[0] in ('pending','running','success','failed') else '',
+        'history_page':positive('history_page','1'),
         'bank_page': positive('bank_page','1'),
+
         'home_page': positive('home_page','1'),
         'sort': fields.get('sort',['distance'])[0] if fields.get('sort',['distance'])[0] in ('distance','name','farthest') else 'distance',
         'year_min':positive('year_min'), 'year_max':positive('year_max'),
@@ -166,14 +179,63 @@ def home_matches(row, filters):
 
 
 def pager(filters, radius, community, key, total, size, anchor):
-    pages=max(1,(total+size-1)//size)
-    current=min(pages,max(1,int(filters.get(key,'1'))))
-    def link(page,text):
-        q=dict(filters,community=str(community),radius=radius);q[key]=str(page)
-        return f'<a href="/?{escape(urlencode(q),quote=True)}#{anchor}">{text}</a>'
-    nav=(f'<div class="list-pager">{link(current-1,"上一页") if current>1 else "上一页"}'
-         f'<span>第 {current} / {pages} 页 · 共 {total} 条</span>{link(current+1,"下一页") if current<pages else "下一页"}</div>')
-    return (current-1)*size, nav
+    pages = max(1, (total+size-1)//size)
+    current = min(pages, max(1, int(filters.get(key,'1'))))
+    if pages == 1:
+        return 0, ''
+    def link(page, text):
+        q = dict(filters, community=str(community), radius=radius)
+        q[key] = page
+        url = escape(urlencode({k:v for k,v in q.items() if v}))
+        return f'<a href="/?{url}#{anchor}">{text}</a>'
+    buttons = []
+    if current > 1:
+        buttons.append(link(current-1, '上一页'))
+    last = 0
+    for number in sorted({1,pages,*range(max(1,current-1),min(pages,current+1)+1)}):
+        if number > last+1:
+            buttons.append('…')
+        buttons.append(f'<b aria-current="page">{number}</b>' if number==current else link(number,number))
+        last = number
+    if current < pages:
+        buttons.append(link(current+1,'下一页'))
+    return (current-1)*size, (f'<nav class="list-pager" aria-label="翻页"><span>第 {current} / {pages} 页 · 共 {total} 条</span>'
+                              + ''.join(buttons) + '</nav>')
+
+
+def paginate(rows, filters, key='page'):
+    offset, nav = pager(filters,filters.get('radius',3000),filters.get('community',''),key,len(rows),10,'content')
+    return rows[offset:offset+10], nav
+
+
+def table(labels, rows):
+    head = ''.join(f'<th>{name}</th>' for name in labels)
+    body = ''.join('<tr>'+''.join(f'<td data-label="{name}">{value}</td>' for name,value in zip(labels,row))+'</tr>' for row in rows)
+    if not body:
+        return '<p class="empty">暂无符合条件的记录</p>'
+    return f'<table><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table>'
+
+
+def local_time(stamp):
+    if not stamp:
+        return '—'
+    return datetime.fromisoformat(stamp if '+' in stamp or stamp.endswith('Z') else stamp+'+00:00').astimezone(timezone(timedelta(hours=8))).strftime('%Y-%m-%d %H:%M')
+
+
+TYPES = {'community':'小区','bank':'银行网点','atm':'ATM'}
+
+
+def search_bar(filters):
+    options = ''.join(f'<option value="{k}"{" selected" if filters.get("category")==k else ""}>{v}</option>' for k,v in TYPES.items())
+    view = filters['view']
+    return (f'<form class="bar" action="/"><input type="hidden" name="view" value="{view}">'
+            f'<input name="q" aria-label="搜索名称" placeholder="搜索地点名称" maxlength="60" value="{escape(filters.get("q",""))}">'
+            f'<select name="category" aria-label="地点类型"><option value="">全部类型</option>{options}</select>'
+            f'<button>搜索</button><a class="plain" href="/?view={view}">重置</a></form>')
+
+
+def matches(row, filters):
+    return (not filters.get('category') or row['kind']==filters['category']) and filters.get('q','').casefold() in row['name'].casefold()
 
 
 def location_diagram(community, rows, radius):
@@ -187,9 +249,9 @@ def location_diagram(community, rows, radius):
         x = center + (row['longitude'] - community['longitude']) * meters_per_degree * longitude_scale * scale
         y = center - (row['latitude'] - community['latitude']) * meters_per_degree * scale
         if x == center and y == center:
-            markers.append('<line x1="150" y1="150" x2="150" y2="128" stroke="#8871cd"/>')
+            markers.append('<line x1="150" y1="150" x2="150" y2="128" stroke="#2563eb"/>')
             y -= 22
-        color = '#8871cd' if row['kind'] == 'bank' else '#c99c5d'
+        color = '#2563eb' if row['kind'] == 'bank' else '#c99c5d'
         name = escape(row['name'], quote=True)
         markers.append(f'<a href="#place-{row["id"]}" aria-label="查看 {name} 的详情">'
                        f'<g data-kind="{row["kind"]}"><title>{name}</title>'
@@ -200,13 +262,13 @@ def location_diagram(community, rows, radius):
       <svg viewBox="0 0 300 300" role="group" aria-labelledby="location-title location-description">
         <title id="location-title">相对位置示意图</title>
         <desc id="location-description">以所选小区为中心，上北下南，编号与查询列表对应。</desc>
-        <circle cx="150" cy="150" r="122" fill="#eeebfa" stroke="#b7a4dc" stroke-dasharray="4 4"/><circle cx="150" cy="150" r="61" fill="none" stroke="#d6cbea" stroke-dasharray="3 4"/>
-        <path d="M28 150h244 M150 28v244" stroke="#d6cbea"/>
+        <circle cx="150" cy="150" r="122" fill="#e4efff" stroke="#93bcf8" stroke-dasharray="4 4"/><circle cx="150" cy="150" r="61" fill="none" stroke="#b6d1f5" stroke-dasharray="3 4"/>
+        <path d="M28 150h244 M150 28v244" stroke="#b6d1f5"/>
         <text x="150" y="19">↑ 北</text>
-        <circle cx="150" cy="150" r="7" fill="#7da58c"/>
+        <circle cx="150" cy="150" r="7" fill="#0d9488"/>
         {''.join(markers)}
       </svg>
-      <figcaption>中心绿点为小区，紫色为银行，金色为 ATM。虚线圆表示 {radius:,} 米查询范围。点编号可查看地点详情。位置来自样本参考坐标，图中不含道路。</figcaption>
+      <figcaption>中心绿点为小区，蓝色为银行，金色为 ATM。虚线圆表示 {radius:,} 米查询范围。点编号可查看地点详情。位置来自样本参考坐标，图中不含道路。</figcaption>
     </figure>'''
 
 
@@ -243,8 +305,8 @@ def verification_evidence(check):
         return ''
     url = escape(check['evidence_url'], quote=True)
     note = escape(check['note'])
-    checked_at = escape(check['checked_at'])
-    return f'<p class="verification-evidence">记录于 {checked_at} UTC · <a href="{url}" rel="noopener noreferrer">查看证据</a> · {note}</p>'
+    checked_at = local_time(check['checked_at'])
+    return f'<p class="verification-evidence">记录于 {checked_at} 北京时间 · <a href="{url}" rel="noopener noreferrer">查看证据</a> · {note}</p>'
 
 
 def verification_state(place, check):
@@ -318,70 +380,123 @@ document.getElementById("import-file").addEventListener("change", async (event) 
 
 
 def collection_panel(db, hidden, filters=None, radius=3000):
-    filters = filters or {}
-    page_size = 30
-    total = db.execute("SELECT COUNT(*) FROM collection_candidates WHERE status='pending'").fetchone()[0]
-    pages = max(1, (total + page_size - 1) // page_size)
-    current = min(pages, max(1, int(filters.get('candidate_page', '1'))))
-    offset = (current - 1) * page_size
-    def page_link(page, label):
-        query = urlencode(dict(radius=radius, community=filters.get('community', ''),
-                               kind=filters.get('kind', 'all'), candidate_page=page))
-        return f'<a href="/?{escape(query, quote=True)}#collection-panel">{label}</a>'
-    navigation = (f'<p>待审核共 {total} 条 · 第 {current} / {pages} 页 · 本页最多 {page_size} 条。 ' +
-                  (page_link(current - 1, '上一页') if current > 1 else '上一页') + ' &nbsp; ' +
-                  (page_link(current + 1, '下一页') if current < pages else '下一页') + '</p>')
-    page_field = f'<input type="hidden" name="candidate_page" value="{current}">'
-    jobs = db.execute('''SELECT j.*, p.name AS target_name FROM collection_jobs j
-                         LEFT JOIN places p ON p.id=j.target_community_id ORDER BY j.id DESC LIMIT 15''').fetchall()
-    candidates = db.execute('''SELECT c.*, j.source_type FROM collection_candidates c
-        JOIN collection_jobs j ON j.id=c.job_id WHERE c.status='pending'
-        ORDER BY c.id DESC LIMIT ? OFFSET ?''', (page_size, offset)).fetchall()
-    state = {'pending': '待采集', 'running': '执行中', 'success': '成功', 'failed': '失败'}
-    job_rows = ''.join(
-        '<li><strong>任务 {} · {}</strong> · {} · 开始 {} · 结束 {} · 新候选 {}{}{}</li>'.format(
-            job['id'], ('OSM 外部采集 · ' + escape(job['target_name'] or '校园全域')) if job['provider']=='osm' else '本机文件' if job['source_type'] == 'local_json' else '手动上传',
-            state[job['status']] + (' · 定时触发' if job['trigger']=='scheduled' else ''), escape(job['started_at'] or '未开始'),
-            escape(job['finished_at'] or '未结束'), job['candidate_count'],
-            ' · 原因：' + escape(job['error']) if job['error'] else '',
-            (f'<form method="post" action="/retry">{hidden}<input type="hidden" name="job_id" value="{job["id"]}"><button>重试</button></form>'
-             if job['status'] == 'failed' and (job['source_type'] == 'local_json' or job['provider']=='osm') else ''))
-        for job in jobs)
-    candidate_rows = []
-    for candidate in candidates:
-        snapshot = json.loads(candidate['dataset_json'])
+    filters = dict(filters or {},view='candidates',radius=radius)
+    pending = db.execute("""SELECT c.*, j.provider FROM collection_candidates c
+        JOIN collection_jobs j ON j.id=c.job_id WHERE c.status='pending' ORDER BY c.id DESC""")
+    rows = []
+    for record in pending:
+        snapshot = json.loads(record['dataset_json'])
         item = snapshot['places'][0]
-        source_url = item.get('source_url', candidate['source_url'])
-        candidate_rows.append(
-            f'<li><strong>{escape(item["name"])}</strong> · {escape(item["kind"])} · '
-            f'{escape(item["address"])} · 来源编号 {escape(candidate["source_id"])} · '
-            f'WGS84 参考坐标 {item["longitude"]:.6f}, {item["latitude"]:.6f} · '
-            f'<a href="{escape(source_url, quote=True)}" rel="noopener noreferrer">来源</a> · '
-            f'<a href="{escape(item.get("permission_url", snapshot["permission_url"]), quote=True)}" rel="noopener noreferrer">许可</a>'
-            f'<form method="post" action="/candidate">{hidden}{page_field}'
-            f'<input type="hidden" name="candidate_id" value="{candidate["id"]}">'
-            '<label><input type="checkbox" name="permission_confirmed" value="yes">'
-            '我已核对来源许可与地点信息，允许持久保存</label>'
-            '<button name="decision" value="accept">确认入库或更新</button>'
-            '<button name="decision" value="reject">驳回</button></form></li>')
-    return ('<section class="surface" id="collection-panel"><h2>采集任务与候选审核</h2>'
-            '<p>OSM 采集限定校园周边 3 公里，间隔至少 5 分钟，只暂存候选；高德实时结果不入库。'
-            '来源：<a href="https://www.openstreetmap.org/copyright">OpenStreetMap / ODbL</a>；'
-            '采集服务由部署配置选择，默认 <a href="https://overpass.private.coffee/">Private.coffee Overpass（含隐私政策）</a>，'
-            '备用 <a href="https://wiki.openstreetmap.org/wiki/Overpass_API#Public_Overpass_API_instances">VK Maps Overpass</a>。'
-            '任务在后台运行，刷新页面可查看状态；确认许可、坐标及地点后再审核入库。</p>'
-            f'<form method="post" action="/collect-osm">{hidden}<button>从 OSM 获取周边候选</button></form>'
-            '<p>本机文件定时任务仍支持；自动区域采集需部署者启用，平台休眠期间不保证执行。</p>'
-            '<h3>任务记录</h3><ol>' + (job_rows or '<li>暂无任务</li>') + '</ol>'
-            '<h3>待审核候选</h3>' + navigation + f'<ol start="{offset + 1}">' + (''.join(candidate_rows) or '<li>暂无候选</li>') + '</ol>' + navigation + '</section>')
+        if matches(item,filters):
+            rows.append((record,item,snapshot))
+    batch, nav = paginate(rows, filters, 'candidate_page')
+    output = []
+    has_imports = db.execute("SELECT 1 FROM sqlite_master WHERE name='place_imports'").fetchone()
+    for record,item,snapshot in batch:
+        current = db.execute("""SELECT p.* FROM places p JOIN place_imports i ON p.id=i.place_id
+            WHERE i.source_url=? AND i.source_id=?""",(record['source_url'],record['source_id'])).fetchone() if has_imports else None
+        old = ''
+        if current:
+            old = f'<h3>库内记录 · 版本 {current["version"]}</h3><p>{escape(current["name"])} · {escape(current["address"])}</p>'
+            old += f'<p>{current["longitude"]:.6f}, {current["latitude"]:.6f}</p>'
+            old += '<ul>'+place_detail_html(current, COMMUNITY_FIELDS if current['kind']=='community' else BANK_FIELDS)+'</ul>'
+        origin = escape(item.get('source_url',record['source_url']))
+        terms = escape(item.get('permission_url',snapshot['permission_url']))
+        name = escape(item['name'])
+        source = 'OpenStreetMap' if record['provider']=='osm' else '文件导入'
+        address = escape(item['address'])
+        lat,lon = item['latitude'],item['longitude']
+        fields = COMMUNITY_FIELDS if item['kind']=='community' else BANK_FIELDS
+        extra = ''.join(f'<li>{label}：{escape(str(item[k]))}</li>' for k,label in fields.items() if item.get(k))
+        preview = f'https://www.openstreetmap.org/?mlat={lat}&amp;mlon={lon}#map=17/{lat}/{lon}'
+        action = f"""<button class="light" data-open="candidate-{record['id']}">查看详情</button>
+        <dialog id="candidate-{record['id']}" aria-label="审核{name}"><form method="dialog"><button class="plain">关闭 ×</button></form>
+        <h2>{name}</h2><p>{TYPES[item['kind']]} · {source}</p>{old}
+        <h3>采集资料</h3><p>地址：{address}</p><ul>{extra}</ul>
+        <p>来源编号 {escape(record['source_id'])}<br>WGS84 参考坐标 {lon:.6f}, {lat:.6f}</p>
+        <p><a target="_blank" rel="noreferrer" href="{preview}">在地图核对</a> · <a target="_blank" rel="noreferrer" href="{origin}">查看来源</a> · <a target="_blank" rel="noreferrer" href="{terms}">使用许可</a></p>
+        <form method="post" action="/candidate">{hidden}<input type="hidden" name="candidate_id" value="{record['id']}">
+        <label><input type="checkbox" name="permission_confirmed" value="yes" required> 已确认地点信息、来源及保存许可</label>
+        <button name="decision" value="accept">{"确认更新" if current else "确认入库"}</button>
+        <button formnovalidate name="decision" value="reject">驳回</button></form></dialog>"""
+        output.append((f'<strong>{name}</strong>',TYPES[item['kind']],source,'已有记录' if current else '待入库',action))
+    return (f'<section class="surface"><h2>待审核共 {len(rows)} 条</h2>'+search_bar(filters)
+            + table(['地点名称','类型','来源','比对结果','审核'],output)+nav+'</section>')
 
 
+def jobs_panel(db, hidden, filters, overview=False):
+    jobs = db.execute("""SELECT j.*, p.name AS area FROM collection_jobs j
+                         LEFT JOIN places p ON p.id=j.target_community_id ORDER BY j.id DESC""").fetchall()
+    state_filter = filters.get('job_state','')
+    if not overview and state_filter:
+        selected_jobs = [j for j in jobs if j['status']==state_filter]
+    else:
+        selected_jobs = jobs
+    batch, nav = (jobs[:5],'') if overview else paginate(selected_jobs,filters)
+    output = []
+    state = {'pending':'排队中','running':'执行中','success':'成功','failed':'失败'}
+    latest = {}
+    for job in jobs:
+        if job['provider']=='osm':
+            latest.setdefault(job['target_community_id'],job['status'])
+    for job in batch:
+        osm = job['provider']=='osm'
+        area = escape(job['area'] or '校园全域') if osm else ('本机文件' if job['source_type']=='local_json' else '上传文件')
+        status = job['status']
+        label = state[status]
+        if '504' in (job['error'] or ''):
+            label = '服务超时'
+        action = ''
+        if status=='failed':
+            if osm and latest[job['target_community_id']]=='success':
+                action = '后续已成功'
+            elif osm or job['source_type']=='local_json':
+                action = f'<form action="/retry" method="post">{hidden}<input type="hidden" name="job_id" value="{job["id"]}"><button class="light">重新采集</button></form>'
+            else:
+                action = '请重新上传'
+        detail = (f'<details><summary>{area}</summary><small>任务 #{job["id"]} · {"定时" if job["trigger"]=="scheduled" else "手动"}'
+                  f'<br>结束 {local_time(job["finished_at"])}<br>{escape(job["error"] or "")}</small></details>')
+        output.append((detail,local_time(job['started_at']),f'<span class="tag {status}">{label}</span>',job['candidate_count'],action or '—'))
+    more = '<a href="/?view=jobs">全部任务 →</a>' if overview else '<a href="/?view=jobs">刷新记录</a>'
+    if not overview:
+        options = ''.join(f'<option value="{k}"{" selected" if state_filter==k else ""}>{v}</option>' for k,v in state.items())
+        more = (f'<form class="bar" action="/"><input type="hidden" name="view" value="jobs">'
+                f'<select name="job_state" aria-label="任务状态"><option value="">所有状态</option>{options}</select>'
+                '<button class="light">筛选任务</button><a href="/?view=jobs">重置</a></form>')
+    return (f'<section class="surface"><div class="row"><h2>最近采集</h2>{more}</div>'
+            +table(['区域 / 来源','开始时间（北京）','状态','新候选','操作'],output)+nav+'</section>')
 
 
-def facility_feedback_panel(db, hidden, community, is_admin):
+def dashboard(db, hidden, filters, inventory):
+    counts = [sum(inventory.values())]
+    for name in ('collection_candidates','corrections','facility_feedback'):
+        counts.append(db.execute(f"SELECT COUNT(*) FROM {name} WHERE status='pending'").fetchone()[0])
+    cards = ''.join(f'<a class="metric" href="/?view={key}">{icon(symbol)}<span>{label}</span><strong>{n}</strong>{icon("arrow")}</a>'
+                    for (key,label,symbol),n in zip([('places','收录地点','pin'),('candidates','待审核候选','layers'),
+                    ('reviews','待审纠错','edit'),('inbox','待处理反馈','chat')],counts))
+    bars = ''.join(f'<div class="bar-row">{title}<meter min="0" max="{max(1,counts[0])}" value="{inventory.get(k,0)}"></meter><b>{inventory.get(k,0)}</b></div>' for k,title in TYPES.items())
+    top = ''.join(f'<li>{escape(x["name"])}<b>{x["score"]} 分</b></li>' for x in priority_due_regions(db)[:3])
+    return (f'<div class="metrics">{cards}</div><div class="split"><section class="surface"><h2>地点构成</h2>{bars}</section>'
+            f'<section class="surface"><div class="row"><h2>核验优先级</h2><a href="/?view=queue">查看队列 →</a></div><ol class="rank">{top}</ol></section></div>'
+            +jobs_panel(db,hidden,filters,True))
+
+
+def queue_panel(db, hidden, filters):
+    batch, nav = paginate(priority_due_regions(db),filters)
+    rows = []
+    for x in batch:
+        action = f'<form method="post" action="/collect-region">{hidden}<input type="hidden" name="target_id" value="{x["id"]}"><button class="light">采集周边 1 公里</button></form>'
+        status = '<span class="tag">已到期</span>' if x['due'] else '未到期'
+        rows.append((f'<strong>{escape(x["name"])}</strong>',x['searches'],x['unverified'],x['feedback'],x['score'],status+f'<br><small>间隔 {x["interval"]//60} 小时</small>',action))
+    return (f'<section class="surface"><div class="row"><h2>优先核验队列</h2><form method="post" action="/collect-priority">{hidden}<button>采集优先到期区域</button></form></div>'
+            '<details><summary>排序与采集规则</summary>优先分 = 查询次数 × 2 + 待核对设施 + 待处理反馈 × 5。按热度缩短间隔。仅保留校园 3 公里内候选，至少间隔 5 分钟。自动任务每小时最多一项，积压达 60 条暂停。</details>'
+            +table(['小区名称','查询','待核对','反馈','优先分','状态','操作'],rows)+nav+'</section>')
+
+def facility_feedback_panel(db, hidden, community, is_admin, filters):
     rows = db.execute("""SELECT f.*, c.name AS community_name, p.name AS place_name
         FROM facility_feedback f JOIN places c ON c.id=f.community_id
-        LEFT JOIN places p ON p.id=f.place_id ORDER BY (f.status='pending') DESC,f.id DESC LIMIT 50""").fetchall()
+        LEFT JOIN places p ON p.id=f.place_id ORDER BY (f.status='pending') DESC,f.id DESC""").fetchall()
+    rows, nav = paginate(rows, filters)
     pending = db.execute("SELECT COUNT(*) FROM facility_feedback WHERE status='pending'").fetchone()[0]
     items = []
     for row in rows:
@@ -401,13 +516,15 @@ def facility_feedback_panel(db, hidden, community, is_admin):
             elif row['resolution']:
                 item += f'<p>处理结论：{escape(row["resolution"])}</p>'
         items.append(item + '</li>')
-    return (f'<section class="surface" id="facility-feedback"><h2>补充与停业反馈</h2>'
+    intro = '' if is_admin else (
             f'<p>当前小区：{escape(community["name"])}。找不到网点？提交地点名称或位置线索；请勿填写个人联系方式。管理员核实前不新增或下架地点。</p>'
             f'<form method="post" action="/facility-feedback">{hidden}'
             '<input type="hidden" name="feedback_kind" value="missing">'
             '<label>缺少的银行或 ATM<textarea name="description" maxlength="200" required placeholder="网点名称、道路或附近地标"></textarea></label>'
             '<button>提交新增网点线索</button></form>'
-            f'<h3>补充反馈 · 待处理 {pending} 条</h3><ol>' + (''.join(items) or '<li>暂无反馈</li>') + '</ol></section>')
+    )
+    return ('<section class="surface" id="facility-feedback">'+intro+
+            f'<h2>补充与停业反馈 · 待处理 {pending} 条</h2><ol class="records">' + (''.join(items) or '<li>暂无反馈</li>') + '</ol>'+nav+'</section>')
 
 
 def pilot_page(db, token, radius, notice, is_admin, filters, map_config=None):
@@ -425,7 +542,88 @@ def pilot_page(db, token, radius, notice, is_admin, filters, map_config=None):
     )
     kind_options = ''.join(f'<option value="{key}"{" selected" if key == kind else ""}>{label}</option>'
                            for key, label in PLACE_TYPES.items())
-    hidden = form_fields(token, radius, {'community': community['id'], 'kind': kind})
+    view = filters.get('view','explore')
+    if view in ADMIN and not is_admin:
+        view = 'signin'
+    if notice == NOTICES['signed-in'] and not is_admin:
+        notice = '登录状态未保存，请允许本站使用 Cookie 后重新登录。'
+    if view == 'signin' and is_admin:
+        view = 'dashboard'
+    filters = dict(filters,view=view,community=str(community['id']),radius=radius)
+    hidden = form_fields(token,radius,{k:v for k,v in filters.items() if k!='radius' and v})
+    def render(content):
+        return shell(view, content, notice, is_admin, hidden, filters)
+    if view == 'signin':
+        return render(f"""<section class="surface auth">{icon('shield')}<h2>管理员登录</h2>
+            <p>登录后可审核地点、处理反馈和管理采集任务。</p>
+            <form method="post" action="/login">{hidden}
+            <label>管理员口令<input type="password" name="code" required maxlength="64" autocomplete="current-password" placeholder="请输入管理员口令"></label>
+            <button>登录管理工作台 {icon('arrow')}</button></form>
+            <small>线上评审口令见提交材料。本机运行请查看启动窗口。</small></section>""")
+    if view == 'dashboard':
+        return render(dashboard(db,hidden,filters,inventory))
+    if view == 'queue':
+        return render(queue_panel(db,hidden,filters))
+    if view == 'jobs':
+        auto = '已开启' if os.environ.get('LJ_OSM_AUTO')=='1' else '未开启'
+        tools = f"""<section class="surface"><div class="row"><h2>校园周边采集</h2>
+            <form action="/collect-osm" method="post">{hidden}<button>采集学校周边 3 公里</button></form></div>
+            <p>自动采集{auto} · 间隔至少 5 分钟 · 新地点需在候选审核页确认。</p>
+            <details><summary>数据来源与运行规则</summary>来源为 <a href="https://www.openstreetmap.org/copyright">OpenStreetMap / ODbL</a>。
+            采集由部署配置选择 Overpass 服务。定时任务超时后，下一个采集时段优先补采一次。平台休眠期间可能暂停。高德实时结果不入库。</details>
+            <details><summary>从 JSON 文件导入</summary>{import_panel(hidden)}</details></section>"""
+        return render(tools + jobs_panel(db,hidden,filters))
+    if view == 'candidates':
+        return render(collection_panel(db,hidden,filters,radius))
+    if view == 'reviews':
+        return render('<section class="surface history"><h2>地址纠错</h2>'+correction_history(db,hidden,True,filters)+'</section>')
+    if view == 'inbox':
+        return render(facility_feedback_panel(db,hidden,community,True,filters))
+    if view == 'feedback':
+        return render(f"""<section class="surface"><h2>选择反馈区域</h2>
+            <form class="bar" action="/"><input type="hidden" name="view" value="feedback"><select aria-label="所在小区" name="community">{community_options}</select><button>切换小区</button>
+            <a href="/?community={community['id']}&amp;radius={radius}">去网点卡片纠错或报告停业 →</a></form></section>
+            <div class="split">{facility_feedback_panel(db,hidden,community,False,filters)}
+            <section class="surface history"><h2>地址纠错动态</h2>{correction_history(db,hidden,False,filters)}</section></div>""")
+    if view == 'places':
+        place_options = ''.join(
+            f'<option value="{p["id"]}">{escape(p["name"])} · 版本 {p["version"]}</option>'
+            for p in db.execute('SELECT id, name, version FROM places ORDER BY id'))
+        verification_panel = (f'<section class="surface" id="verify-panel"><h2>资料核验记录</h2>'
+            '<p>只记录你亲自核对过的证据。资料核对不代表设备当前可用或访客可进入；地点版本变化后重新标为未核验。</p>'
+            f'<form method="post" action="/verify">{hidden}'
+            f'<label>地点<select name="place_id">{place_options}</select></label>'
+            '<label>核对结果<select name="result"><option value="needs_field_check">仍需现场核实</option><option value="source_checked">公开资料已核对</option></select></label>'
+            '<label>证据链接<input name="evidence_url" type="url" maxlength="500" placeholder="https://…" required></label>'
+            '<label>核验说明<textarea name="note" maxlength="300" required placeholder="说明核对了什么，仍有哪些未知项"></textarea></label>'
+            '<button>保存核验记录</button></form></section>')
+        matches_list = [r for r in db.execute('SELECT * FROM places ORDER BY kind,name,id') if matches(r,filters)]
+        batch,nav = paginate(matches_list,filters)
+        checks = latest_verifications(db)
+        data = []
+        for place in batch:
+            check = checks.get(place['id'])
+            details = place_detail_html(place, COMMUNITY_FIELDS if place['kind']=='community' else BANK_FIELDS)
+            data.append((f'<details><summary>{escape(place["name"])}</summary>{escape(place["address"])}<ul>{details}</ul>{verification_evidence(check)}</details>',
+                         TYPES[place['kind']],place['version'],verification_state(place,check),
+                         f'<button class="light" data-verify="{place["id"]}">核验资料</button>'))
+        return render(f'<section class="surface"><h2>收录地点 · {len(matches_list)}</h2>'+search_bar(filters)
+                      +table(['地点与资料','类型','版本','核验状态','操作'],data)+nav+'</section>'
+                      +'<dialog id="verify"><form method="dialog"><button class="plain">关闭 ×</button></form>'+verification_panel+'</dialog>')
+    if view == 'homes':
+        home_rows = [r for r in communities if home_matches(r,filters) and matches(r,filters)]
+        batch,home_nav = paginate(home_rows,filters,'home_page')
+        homes = ''.join(f"""<li><div class="row">{icon('grid')}<strong>{escape(row['name'])}</strong></div>
+            <p>{escape(row['address'])}</p><details><summary>查看小区资料</summary><ul>{place_detail_html(row,COMMUNITY_FIELDS)}</ul></details>
+            <a href="/?community={row['id']}&amp;radius={radius}&amp;kind={kind}">查询此小区周边 {icon('arrow')}</a></li>""" for row in batch)
+        home_fields=''.join(f'<label>{label}<input type="number" min="1" max="9999999" name="{field}" value="{escape(filters.get(field,""),quote=True)}" placeholder="不限"></label>' for field,label in (('year_min','最早建成年代'),('year_max','最晚建成年代'),('price_min','最低均价（元/㎡）'),('price_max','最高均价（元/㎡）')))
+        return render(f"""<section class="surface"><h2>小区名录 · {len(home_rows)} 个</h2>
+            <form class="home-filters" action="/"><input type="hidden" name="view" value="homes">
+            <input type="hidden" name="radius" value="{radius}"><input type="hidden" name="kind" value="{kind}">
+            <label>小区名称<input name="q" value="{escape(filters.get('q',''))}" maxlength="60" placeholder="输入关键字"></label>
+            {home_fields}<div class="bar"><button>筛选小区</button><a class="plain" href="/?view=homes">重置</a></div></form>
+            <small>数值筛选仅含已有资料的小区。均价仅供参考，未知值不计为零。</small></section>
+            <ol class="homes">{homes or '<li>没有符合条件的小区，请调整筛选。</li>'}</ol>{home_nav}""")
     nearby_homes = [row for row in communities if row['id'] != community['id'] and distance_m((community['longitude'],community['latitude']),(row['longitude'],row['latitude'])) <= radius]
     rows = [row for row in nearby_banks(db, community['id'], radius) if kind == 'all' or row['kind'] == kind]
     order=filters.get('sort','distance')
@@ -433,22 +631,10 @@ def pilot_page(db, token, radius, notice, is_admin, filters, map_config=None):
     elif order=='farthest': rows.sort(key=lambda r:(-r['distance_m'],r['id']))
     offset, bank_nav=pager(filters,radius,community['id'],'bank_page',len(rows),10,'saved-places')
     page_rows=rows[offset:offset+10]
-    home_rows=[row for row in communities if home_matches(row,filters)]
-    home_rows.sort(key=lambda row:(row["name"],row["id"]))
-    home_offset, home_nav=pager(filters,radius,community['id'],'home_page',len(home_rows),10,'home-directory')
-    homes=''.join(f'<li><strong>{escape(row["name"])}</strong><p>{escape(row["address"])}</p><ul>{place_detail_html(row,COMMUNITY_FIELDS)}</ul><a href="/?{escape(urlencode(dict(community=row["id"], radius=radius, kind=kind)),quote=True)}#query">查询此小区周边</a></li>' for row in home_rows[home_offset:home_offset+10])
-    home_fields=''.join(f'<label>{label}<input type="number" min="1" max="9999999" name="{field}" value="{escape(filters.get(field,""),quote=True)}" placeholder="不限"></label>' for field,label in (('year_min','最早建成年代'),('year_max','最晚建成年代'),('price_min','最低均价（元/㎡）'),('price_max','最高均价（元/㎡）')))
-    home_directory=(f'<section class="surface" id="home-directory"><h2>小区资料查询</h2><p>筛选已入库小区；仅比较明确的年份与元/㎡数值；年份或价格上下限颠倒时没有匹配。未知资料不计入数值筛选，价格不代表当前成交价。</p><form method="get" action="/#home-directory" class="home-filters"><input type="hidden" name="community" value="{community["id"]}"><input type="hidden" name="radius" value="{radius}"><input type="hidden" name="kind" value="{kind}">{home_fields}<button>筛选小区</button><a class="clear-filters" href="/?community={community["id"]}&amp;radius={radius}&amp;kind={kind}#home-directory">清除筛选</a></form>{home_nav}<ol class="home-results">{homes or "<li>没有符合筛选条件的小区；资料未知不等于零。</li>"}</ol>{home_nav}</section>')
+
     sort_options=''.join(f'<option value="{value}"{" selected" if value==order else ""}>{label}</option>' for value,label in (('distance','距离从近到远'),('farthest','距离从远到近'),('name','名称排序')))
     counts = {place_kind: sum(row['kind'] == place_kind for row in rows) for place_kind in ('bank', 'atm')}
-    scale = max(1, *counts.values())
-    chart = ''.join(
-        f'<div class="stat-row"><span>{label}</span><div class="stat-track" role="img" '
-        f'aria-label="{label} {counts[place_kind]} 条"><i class="stat-fill {place_kind}" '
-        f'style="width:{counts[place_kind] / scale * 100:.0f}%"></i></div>'
-        f'<strong>{counts[place_kind]}</strong></div>'
-        for place_kind, label in (('bank', '银行网点'), ('atm', 'ATM'))
-    )
+
     checks = latest_verifications(db)
     references = {row['place_id']: row for row in db.execute(
         'SELECT place_id, source_id, source_url FROM place_imports'
@@ -465,8 +651,7 @@ def pilot_page(db, token, radius, notice, is_admin, filters, map_config=None):
         f'<span class="badge">版本 {row["version"]}</span></div>'
         f'<p class="verification-state">{verification_state(row, checks.get(row["id"]))}</p>'
         + f'<details><summary>网点服务资料</summary><ul>{place_detail_html(row, BANK_FIELDS)}</ul></details>'
-        + verification_evidence(checks.get(row['id']))
-        + f'<details><summary>查看来源与核验状态</summary>{place_sources(references.get(row["id"]))}</details>'
+        + f'<details><summary>查看来源与核验状态</summary>{verification_evidence(checks.get(row["id"]))}{place_sources(references.get(row["id"]))}</details>'
         + community_links(db, row)
         + f'<details><summary>提交地址纠错</summary><form method="post" action="/correction">{hidden}'
         f'<input type="hidden" name="place_id" value="{row["id"]}">'
@@ -476,60 +661,26 @@ def pilot_page(db, token, radius, notice, is_admin, filters, map_config=None):
         + f'<details><summary>报告疑似停业</summary><form method="post" action="/facility-feedback">{hidden}'
         f'<input type="hidden" name="place_id" value="{row["id"]}"><input type="hidden" name="feedback_kind" value="closure">'
         '<label>停业依据<input name="description" maxlength="200" required></label><button>提交停业反馈</button></form></details></li>'
-        for number, row in enumerate(page_rows, offset+1)
+        for number, row in enumerate(page_rows, 1)
     )
-    message = f'<p class="notice" role="status">{escape(notice)}</p>' if notice else ''
-    if is_admin:
-        admin_panel = (f'<p>当前身份：管理员</p><form method="post" action="/logout">{hidden}'
-                       '<button>退出管理员模式</button></form>')
-    else:
-        admin_panel = (f'<p>当前身份：访客。可以提交纠错，审核需要管理员登录。</p>'
-                       f'<form method="post" action="/login">{hidden}'
-                       '<label>本次管理员口令 <input name="code" type="password" maxlength="64" required></label> '
-                       '<button>管理员登录</button></form><small>线上评审请使用随提交材料提供的管理员口令；本机运行可查看启动窗口。</small>')
-    verification_panel = ''
-    priority_panel = ''
-    if is_admin:
-        queue = priority_due_regions(db)
-        items = ''.join(f'<li><strong>{index}. {escape(item["name"])}</strong><span>查询请求 {item["searches"]} 次 · 周边待资料核对 {item["unverified"]} 处 · 待处理反馈 {item["feedback"]} · 优先分 {item["score"]} · 建议间隔 {item["interval"]//60} 小时 · {"已到期" if item["due"] else "未到期"}</span><form method="post" action="/collect-region">{hidden}<input type="hidden" name="target_id" value="{item["id"]}"><button>采集此小区 1 公里</button></form></li>'
-                        for index, item in enumerate(queue, 1))
-        priority_panel = '<section class="surface priority-panel"><h2>优先核验队列</h2><p>优先分 = 查询次数×2 + 待核对设施数 + 待处理反馈×5。管理员可选择优先区域发起 1 公里采集，仍仅保留学校 3 公里内候选，五分钟全局限频；建议间隔按反馈和热度缩短。手动采集与可选定期采集均不自动改地点；定期采集由部署者启用，每小时最多一项，待审核积压达60条暂停。</p>' + f'<form method="post" action="/collect-priority">{hidden}<button>按热点自动选择到期区域采集</button></form><ol>' + items + '</ol></section>'
-        place_options = ''.join(
-            f'<option value="{p["id"]}">{escape(p["name"])} · 版本 {p["version"]}</option>'
-            for p in db.execute('SELECT id, name, version FROM places ORDER BY id'))
-        verification_panel = (f'<section class="surface" id="verify-panel"><h2>资料核验记录</h2>'
-            '<p>只记录你亲自核对过的证据。资料核对不代表设备当前可用或访客可进入；地点版本变化后重新标为未核验。</p>'
-            f'<form method="post" action="/verify">{hidden}'
-            f'<label>地点<select name="place_id">{place_options}</select></label>'
-            '<label>核对结果<select name="result"><option value="needs_field_check">仍需现场核实</option><option value="source_checked">公开资料已核对</option></select></label>'
-            '<label>证据链接<input name="evidence_url" type="url" maxlength="500" placeholder="https://…" required></label>'
-            '<label>核验说明<textarea name="note" maxlength="300" required placeholder="说明核对了什么，仍有哪些未知项"></textarea></label>'
-            '<button>保存核验记录</button></form></section>')
-    return f'''<!doctype html><html lang="zh-CN"><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1"><title>邻境 · 真实样本查询</title>
-<style>{PILOT_CSS}</style>
-<aside class="sidebar"><a class="brand" href="/" aria-label="邻境首页"><span class="brand-mark">{icon('pin')}</span><span class="brand-text"><strong>邻境</strong><small>LINJING</small></span></a>
-<p class="nav-label">功能导航</p><nav aria-label="页面导航"><a class="nav-link active" href="#query" aria-label="探索周边">{icon('compass')}<span class="nav-text">探索周边</span></a><a class="nav-link" href="#home-directory" aria-label="小区资料">{icon('grid')}<span class="nav-text">小区资料</span></a><a class="nav-link" href="#review" aria-label="纠错与反馈">{icon('edit')}<span class="nav-text">纠错与反馈</span></a><a class="nav-link" href="#admin" aria-label="管理工作台">{icon('shield')}<span class="nav-text">管理工作台</span></a></nav>
-<div class="sidebar-note">{icon('pin')}<strong>从校园，走向周边</strong>深圳信息职业技术大学<br>周边 3 公里 · 试点探索</div></aside>
-<div class="workspace"><header class="topbar"><div class="breadcrumb">邻境工作台 <b>／ &nbsp; 探索周边</b></div><div class="user-pill"><span class="avatar">{icon('shield') if is_admin else icon('grid')}</span>{'管理员模式' if is_admin else '访客模式'}</div></header>
-<main><div class="page-heading"><div><h1>探索周边</h1><p>让身边的信息，更近一步。</p></div><span class="local-tag"><span class="status-dot"></span>本地试点 · 深圳龙岗</span></div>
-<section class="hero"><div class="hero-copy"><div class="eyebrow">校园周边 · 银行与小区</div><h2>熟悉一座城，<br>从<em>身边的每一处</em>开始。</h2><p>发现小区附近的银行与 ATM，让每次出发都有据可依。</p><a class="hero-link" href="#query">探索我的周边 {icon('arrow')}</a></div>{CITY_ART}</section>
-{message}
-<section class="surface" id="query"><div class="query-header"><h2 class="section-label">{icon('search')} 发现附近</h2><span class="subtle-label">选择一个小区，开启周边探索</span></div>
-<form class="filters" method="get" action="/"><label>所在小区<select name="community">{community_options}</select></label><label>探索范围<select name="radius">{options}</select></label><label>设施类型<select name="kind">{kind_options}</select></label><label>排序<select name="sort">{sort_options}</select></label><button>{icon('search')}查已入库地点</button></form><p class="query-help">试点样本按学校面历史参考点（WGS84 114.210700, 22.687940）选取，参考点不是校门；筛选距离按所选小区代表点计算。</p>{'<p class="query-help">想看更多地点？请在下方地图点击「查银行」或「查小区」。高德实时结果可翻页，仅临时显示。</p>' if map_config else ''}</section>
-<section class="surface"><details><summary>所选小区资料 · {escape(community['name'])}</summary><p>{escape(community["address"])}</p><ul>{place_detail_html(community, COMMUNITY_FIELDS)}</ul><p class="verification-state">{verification_state(community, checks.get(community["id"]))}</p>{verification_evidence(checks.get(community["id"]))}{place_sources(references.get(community["id"]))}<p>资料来自对应地点来源；未知值不等于零，不代表实地核验。</p></details></section>
-<section class="query-stats" aria-label="当前查询统计"><div><strong>当前结果 · {len(rows)} 处</strong><p>试点库现有 {inventory.get('community', 0)} 个小区、{inventory.get('bank', 0)} 家银行、{inventory.get('atm', 0)} 台 ATM；尚未覆盖周边全部地点。当前结果随小区、范围和类型筛选变化。</p></div><div class="stat-bars">{chart}</div></section>
-<div class="query-layout"><div class="map-panel"><div class="panel-heading"><h3 class="section-label">{icon('compass')} 周边分布</h3><small>{"高德地图 · 参考点" if map_config else "相对位置示意"}</small></div><div class="map-shell"><span class="map-label">{escape(community['name'])} · {radius:,} m</span>{map_widget(community, page_rows, radius, map_config, location_diagram(community, page_rows, radius), school, nearby_homes)}</div><div class="map-legend"><span><i class="legend-dot" style="background:#7da58c"></i>所选小区</span><span><i class="legend-dot" style="background:#8871cd"></i>银行网点</span><span><i class="legend-dot" style="background:#c99c5d"></i>ATM</span></div></div>
-<section id="amap-live-results" hidden><h3>高德实时结果 <span id="amap-live-count" class="count"></span></h3><p>学校周边 3 公里 · 仅本次搜索显示的候选</p><div id="amap-live-pager" hidden><button type="button" id="amap-prev-page">上一页</button><span id="amap-page-label"></span><button type="button" id="amap-next-page">下一页</button></div></section></div><section class="saved-places" id="saved-places" aria-label="已入库地点"><div class="panel-heading"><h3>已入库样本 <span class="count">{len(rows):02d}</span></h3><small>地图银行标记与当前页同步；统计覆盖全部匹配结果</small></div>{bank_nav}
-{('<ul class="results-list">' + results + '</ul>') if results else '<div class="empty">' + icon('search') + '<strong>附近还没有匹配的样本</strong><p>试试扩大探索范围，或选择其他设施类型。</p></div>'}
-{bank_nav}</section><div class="query-footnote"><p>中信银行网点和中国银行 ATM 分别使用港中大（深圳）下园、上园的区域代表点。距离为估算，具体入口和开放情况待核实；位置示意图不含道路。</p><p>坐标数据 © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors（ODbL）</a></p></div>
-{home_directory}
-<section class="surface" id="review"><div class="review-heading"><div><h2 class="section-label">{icon('edit')} 一起，让信息更准确</h2><p>发现地址有误？在地点卡片中提交纠错，审核结果会显示在这里。</p></div>{'<a class="hero-link" href="#import-panel">导入地点 →</a>' if is_admin else ''}</div><div class="review-body"><div class="admin-box" id="admin"><h3>管理工作台</h3>{admin_panel}</div><div class="history-box"><h3>反馈动态</h3>{correction_history(db, hidden, can_review=is_admin)}</div></div></section>{import_panel(hidden) if is_admin else ''}
-{facility_feedback_panel(db, hidden, community, is_admin)}
-{verification_panel}
-{collection_panel(db, hidden, dict(filters, community=str(community['id'])), radius) if is_admin else ''}
-{priority_panel}
-<footer class="footer"><span>邻境 LINJING · 发现身边，连接生活</span><span>校园周边试点 · 审核与更新记录保存在数据库</span></footer></main></div></html>'''
+    total = inventory.get('bank',0)+inventory.get('atm',0)
+    return render(f"""<section class="surface search">
+<form class="filters" method="get" action="/"><label>所在小区<select name="community">{community_options}</select></label><label>探索范围<select name="radius">{options}</select></label><label>设施类型<select name="kind">{kind_options}</select></label><label>排序<select name="sort">{sort_options}</select></label><button>{icon('search')}查已入库地点</button></form>
+    <details><summary>所选小区资料 · {escape(community['name'])}</summary><p>{escape(community["address"])}</p><ul>{place_detail_html(community, COMMUNITY_FIELDS)}</ul><p>{verification_state(community, checks.get(community["id"]))}</p>{verification_evidence(checks.get(community["id"]))}{place_sources(references.get(community["id"]))}
+    <p>试点样本按学校历史参考点（WGS84 114.210700, 22.687940）选取，筛选距离按小区代表点计算。</p></details></section>
+    <div class="explorer">
+    <div class="map-panel surface"><div class="row"><h2>{icon('compass')} 周边分布</h2><small>{escape(community['name'])} · {radius:,} 米</small></div>
+    <div class="map-shell">{map_widget(community,page_rows,radius,map_config,location_diagram(community,page_rows,radius),school,nearby_homes)}</div>
+    <div class="legend"><span>所选小区</span><span>银行网点</span><span>ATM</span></div></div>
+    <div class="list-column">
+<section id="amap-live-results" hidden><h3>高德实时结果 <span id="amap-live-count" class="count"></span></h3><p>学校周边 3 公里 · 仅本次搜索显示的候选</p><div id="amap-live-pager" hidden><button type="button" id="amap-prev-page">上一页</button><span id="amap-page-label"></span><button type="button" id="amap-next-page">下一页</button></div></section>
+    <section class="saved-places" id="saved-places"><div class="row"><h2>收录网点 <span class="count">共 {total} 处</span></h2><small>当前结果 · {len(rows)} 处</small></div>
+    <p>银行 {counts['bank']} 家 · ATM {counts['atm']} 台 · 直线距离</p>
+{('<ul class="results-list">' + results + '</ul>') if results else '<div class="empty">' + icon('search') + '<strong>附近还没有匹配的网点</strong><p>试试扩大探索范围，或选择其他设施类型。</p></div>'}
+
+    {bank_nav}</section></div></div>
+    <footer>试点库现有 {inventory.get('community', 0)} 个小区、{inventory.get('bank', 0)} 家银行、{inventory.get('atm', 0)} 台 ATM；尚未覆盖周边全部地点。地图银行标记与当前页同步。
+    <br>港中大（深圳）银行及 ATM 以园区代表点定位，入口与开放情况待确认。坐标 © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors（ODbL）</a></footer>""")
 
 
 class LocalDemoServer(HTTPServer):
@@ -623,7 +774,19 @@ class DemoHandler(BaseHTTPRequestHandler):
         return f'{ADMIN_COOKIE}={value}; Path=/; HttpOnly; SameSite=Strict{age}{suffix}'
 
     def send_page(self, radius=1000, searched=False, notice='', status=200, filters=None):
+        if self.server.pilot and self.command == 'POST' and filters and getattr(self,'browser_form',False):
+            # Return to a safe, bookmarkable GET after a browser submission.
+            key = secrets.token_urlsafe(20)
+            while len(self.server.messages) >= 128:
+                self.server.messages.pop(next(iter(self.server.messages)))
+            self.server.messages[key] = (time.monotonic()+120,notice,status)
+            self.send_response(303)
+            self.send_header('Location','/?'+urlencode(dict(filters,radius=radius,flash=key)))
+            self.send_header('Cache-Control','no-store')
+            self.end_headers()
+            return
         content = (pilot_page(self.server.db, self.server.token, radius, notice, self.is_admin(), filters or pilot_filters({}), self.server.map_config) if self.server.pilot
+
                    else page(self.server.db, self.server.token, radius, searched, notice))
         body = content.encode('utf-8')
         self.send_response(status)
@@ -700,11 +863,16 @@ class DemoHandler(BaseHTTPRequestHandler):
         fields = parse_qs(urlsplit(self.path).query)
         radius = parse_radius(fields.get('radius', ['3000' if self.server.pilot else ''])[0])
         notice = NOTICES.get(fields.get('notice', [''])[0], '')
-        if self.server.pilot and 'radius' in fields and 'community' in fields and 'notice' not in fields and not any(key in fields for key in ('candidate_page','bank_page','home_page','price_min','price_max','year_min','year_max')):
+        if self.server.pilot and pilot_filters(fields)["view"]=="explore" and 'radius' in fields and 'community' in fields and 'flash' not in fields and 'notice' not in fields and not any(key in fields for key in ('candidate_page','bank_page','home_page','price_min','price_max','year_min','year_max')):
+
             selected = pilot_filters(fields)['community']
             if selected:
                 record_query_interest(self.server.db, int(selected))
-        self.send_page(radius, 'radius' in fields, notice, filters=pilot_filters(fields))
+        flash = self.server.messages.pop(fields.get('flash',[''])[0],None)
+        status = 200
+        if flash and flash[0]>time.monotonic():
+            notice,status = flash[1:]
+        self.send_page(radius, 'radius' in fields, notice, status=status,filters=pilot_filters(fields))
 
     def do_POST(self):
         paths = FORM_PATHS if self.server.pilot else ('/correction', '/review')
@@ -728,7 +896,9 @@ class DemoHandler(BaseHTTPRequestHandler):
             max_length = MAX_IMPORT_BYTES * 3 + 4096 if self.path == '/import' else 4096
             if not 0 < length <= max_length:
                 raise ValueError('表单内容超出限制。')
-            fields = parse_qs(self.rfile.read(length).decode('utf-8'), keep_blank_values=True, max_num_fields=9)
+            fields = parse_qs(self.rfile.read(length).decode('utf-8'), keep_blank_values=True, max_num_fields=25)
+
+            self.browser_form = 'view' in fields
             token = fields.get('token', [''])[0]
             if not secrets.compare_digest(token.encode('utf-8'), self.server.token.encode('ascii')):
                 self.send_error(403)
@@ -736,6 +906,10 @@ class DemoHandler(BaseHTTPRequestHandler):
             radius = parse_radius(fields.get('radius', [''])[0])
             if self.server.pilot:
                 filters = pilot_filters(fields)
+                routes = {'/login':'signin','/review':'reviews','/logout':'signin','/candidate':'candidates',
+                          '/verify':'places','/facility-feedback':'feedback','/facility-review':'inbox',
+                          '/collect-priority':'queue','/import':'jobs','/collect-osm':'jobs','/retry':'jobs'}
+                filters['view'] = routes.get(self.path,filters['view'])
             if self.path == '/verify':
                 raw_id = fields.get('place_id', [''])[0]
                 if not raw_id.isascii() or not raw_id.isdigit() or len(raw_id) > 18:
@@ -828,6 +1002,7 @@ class DemoHandler(BaseHTTPRequestHandler):
                 session_id = secrets.token_urlsafe(32)
                 self.server.admin_sessions[session_id] = now + 28800
                 cookie = self.session_cookie(session_id)
+
                 notice = 'signed-in'
             elif self.path == '/logout':
                 previous = self.admin_session_id()
@@ -868,6 +1043,8 @@ class DemoHandler(BaseHTTPRequestHandler):
         except sqlite3.Error:
             self.send_page(radius, searched=True, notice='数据库写入失败，本次修改未保存。', status=500, filters=filters)
             return
+        if self.server.pilot and notice == 'signed-in':
+            filters['view'] = 'dashboard'
         self.send_response(303)
         self.send_header('Location', '/?' + urlencode(dict(radius=radius, notice=notice, **filters)))
         if cookie is not None:
@@ -941,6 +1118,7 @@ def start_server(pilot_db=None, open_browser=False, port=0, collection_file=None
             server.school_reference = json.loads((Path(__file__).resolve().parent / 'samples' / 'pilot_osm.json').read_text(encoding='utf-8'))['school']
         server.token = secrets.token_urlsafe(24)
         server.admin_sessions = {}
+        server.messages = {}
         url = 'http://127.0.0.1:{}'.format(server.server_port)
         print('邻境本机演示：' + url, flush=True)
         if server.pilot:

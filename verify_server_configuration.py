@@ -87,6 +87,12 @@ def check_mode(trust_proxy):
             assert 'id="map-layer"' in html and 'id="map-box"' in html and 'new AMap.InfoWindow' in html
             assert 'AMap.MouseTool' in html and '仅小区' in html
             token = re.search(r'name="token" value="([^"]+)"', html).group(1)
+            for view in ('dashboard','places','jobs','candidates','queue','reviews','inbox'):
+                page = request('GET','/?view='+view)[2]
+                assert 'name="code"' in page and 'action="/candidate"' not in page and 'id="live-map"' not in page
+            for view in ('feedback','homes'):
+                page = request('GET','/?view='+view)[2]
+                assert 'id="live-map"' not in page and 'name="code"' not in page
             fields = {'token': token, 'code': password, 'radius': 3000}
             assert request('POST', '/login', fields, origin='https://other.example.test')[0] == 403
             assert request('POST', '/login', fields, origin='http://' + host)[0] == 403
@@ -98,8 +104,14 @@ def check_mode(trust_proxy):
             st, cb, _ = request('POST', '/login', fields)
             assert st == 303 and ca != cb
             ca, cb = ca.split(';', 1)[0], cb.split(';', 1)[0]
+            for view in ('dashboard','places','jobs','candidates','queue','reviews','inbox'):
+                page = request('GET','/?view='+view,cookie=ca)[2]
+                assert 'action="/logout"' in page and 'id="live-map"' not in page
+                assert ('action="/collect-priority"' in page) == (view=='queue')
+                assert ('action="/verify"' in page) == (view=='places')
+                assert ('id="import-data"' in page) == (view=='jobs')
             for cookie in (ca, cb):
-                assert '优先核验队列' in request('GET', '/', cookie=cookie)[2]
+                assert '优先核验队列' in request('GET', '/?view=queue', cookie=cookie)[2]
             # Feedback stays out of places; visitors cannot review or start upstream jobs.
             from sqlite3 import connect
             from contextlib import closing
@@ -114,7 +126,7 @@ def check_mode(trust_proxy):
             assert request('POST','/collect-priority',{'token':token})[0] == 403
             assert request('POST','/facility-review',{'token':token,'feedback_id':1,'decision':'resolved','resolution':'测试结论'})[0] == 403
             assert '测试新增网点线索' not in request('GET','/')[2]
-            assert '测试新增网点线索' in request('GET','/',cookie=ca)[2]
+            assert '测试新增网点线索' in request('GET','/?view=inbox',cookie=ca)[2]
             assert request('POST','/collect-priority',{'token':token,'radius':3000},cookie=ca)[0] == 200
             import time
             for _ in range(30):
@@ -129,8 +141,8 @@ def check_mode(trust_proxy):
             assert request('POST','/collect-priority',{'token':token},cookie=ca)[0] == 400
             assert request('POST','/facility-review',{'token':token,'feedback_id':1,'decision':'resolved','resolution':'测试已安排核对'},cookie=ca)[0] == 200
             assert request('POST', '/logout', {'token': token}, cookie=ca)[0] == 303
-            assert '优先核验队列' not in request('GET', '/', cookie=ca)[2]
-            assert '优先核验队列' in request('GET', '/', cookie=cb)[2]
+            assert '优先核验队列' not in request('GET', '/?view=queue', cookie=ca)[2]
+            assert '优先核验队列' in request('GET', '/?view=queue', cookie=cb)[2]
             print('通过：访客补点/停业反馈、重复拦截、管理员权限、热点区域采集、候选暂存、全局限频与反馈处理（构造响应）。')
             print('通过：平台 PORT、域名白名单、外站表单拒绝、管理员口令不写日志、独立会话、安全 Cookie。')
         finally:

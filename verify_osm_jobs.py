@@ -123,12 +123,12 @@ def main():
         assert claim_osm(db) == fourth and finish_osm(db, fourth, batch)
         assert db.execute('SELECT candidate_count FROM collection_jobs WHERE id=?', (fourth,)).fetchone()[0] == 60
         first_page = collection_panel(db, '', {'candidate_page':'1'})
-        second_page = collection_panel(db, '', {'candidate_page':'2'})
-        assert '待审核共 60 条' in first_page and '第 1 / 2 页' in first_page
-        assert '第 2 / 2 页' in second_page and 'WGS84 参考坐标' in second_page
+        last_page = collection_panel(db, '', {'candidate_page':'6'})
+        assert '待审核共 60 条' in first_page and '第 1 / 6 页' in first_page
+        assert '第 6 / 6 页' in last_page and 'WGS84 参考坐标' in last_page
         assert '测试候选59' in first_page and '测试候选00' not in first_page
-        assert '测试候选00' in second_page and '测试候选59' not in second_page
-        assert '第 2 / 2 页' in collection_panel(db, '', {'candidate_page':'999'})
+        assert '测试候选00' in last_page and '测试候选59' not in last_page
+        assert '第 6 / 6 页' in collection_panel(db, '', {'candidate_page':'999'})
         assert pilot_filters({'candidate_page':['-1']})['candidate_page'] == '1'
         assert pilot_filters({'candidate_page':['2']})['candidate_page'] == '2'
         # Repeated upstream observations must not generate duplicate pending rows.
@@ -156,6 +156,21 @@ def main():
             with regions: regions.execute('UPDATE collection_jobs SET started_at=? WHERE id=?',(past,job))
             retry = enqueue_osm(regions,retry_id=job)
             assert regions.execute('SELECT target_community_id FROM collection_jobs WHERE id=?',(retry,)).fetchone()[0]==expected
+        with closing(connect(':memory:')) as retries:
+            ensure_tables(retries)
+            import_dataset(retries,*validate_dataset(sample))
+            job = schedule_due_osm(retries)
+            target = retries.execute('SELECT target_community_id FROM collection_jobs WHERE id=?',(job,)).fetchone()[0]
+            for _ in range(2):
+                assert claim_osm(retries)==job
+                assert not finish_osm(retries,job,error='OSM 服务返回 HTTP 504')
+                assert schedule_due_osm(retries) is None
+                old = (datetime.now(timezone.utc)-timedelta(hours=2)).isoformat(timespec='seconds')
+                with retries:
+                    retries.execute('UPDATE collection_jobs SET started_at=? WHERE id=?',(old,job))
+                job = schedule_due_osm(retries)
+                area = retries.execute('SELECT target_community_id FROM collection_jobs WHERE id=?',(job,)).fetchone()[0]
+                assert (area==target)==(_==0)
         with closing(connect(':memory:')) as scheduled:
             ensure_tables(scheduled)
             import_dataset(scheduled,*validate_dataset(sample))
@@ -175,7 +190,7 @@ def main():
             with scheduled: scheduled.execute('UPDATE collection_jobs SET started_at=? WHERE id=?',(old,second))
             assert schedule_due_osm(scheduled) is None  # >=60 pending protects against backlog
             print('Scheduled priority, hourly global limit, due-region choice and backlog guard passed.')
-        print('通过：候选 60 条分两页显示、坐标/许可链接、页码边界和重复采集去重。')
+        print('通过：候选 60 条分六页显示、坐标/许可链接、页码边界和重复采集去重。')
         print('通过：外部任务排队、执行、候选审核、限频、失败与重试、重启恢复。使用构造 OSM 响应，无真实网络请求。')
 
 

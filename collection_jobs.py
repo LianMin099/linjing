@@ -110,6 +110,19 @@ def schedule_due_osm(db):
     # Do not start a new automatic job while the prior batch awaits review; manual stays available.
     if db.execute("SELECT COUNT(*) FROM collection_candidates WHERE status='pending'").fetchone()[0] >= 60:
         return None
+    # A transient timeout can use the next hourly slot once. Never spin
+    # inside a request or bypass the global frequency and backlog guards.
+    recent = db.execute("""SELECT id,status,target_community_id,error,trigger
+        FROM collection_jobs WHERE provider='osm' ORDER BY id DESC LIMIT 2""").fetchall()
+    if recent:
+        job = recent[0]
+        target = job['target_community_id']
+        transient = any(s in (job['error'] or '') for s in ('HTTP 504','请求超时'))
+        repeated = len(recent)>1 and recent[1]['target_community_id']==target and recent[1]['status']=='failed'
+        if (job['status']=='failed' and job['trigger']=='scheduled' and target is not None
+                and transient and not repeated and db.execute(
+                    "SELECT 1 FROM places WHERE id=? AND kind='community'",(target,)).fetchone()):
+            return enqueue_osm(db,retry_id=job['id'],trigger='scheduled')
     try:
         return enqueue_priority_osm(db, trigger='scheduled')[0]
     except ValueError:

@@ -57,7 +57,7 @@ def map_widget(community, rows, radius, config, fallback, school=None, nearby_ho
     points += [dict(id=row['id'], name=row['name'], kind='community', address=row['address'],
                     position=[row['longitude'], row['latitude']]) for row in nearby_homes]
     data = json.dumps(dict(key=config['js_key'], points=points, radius=radius, school=school), ensure_ascii=True).replace('<', '\\u003c')
-    return '''<div id="live-map" aria-label="周边高德地图" style="height:360px;width:100%"></div>
+    return '''<div id="live-map" aria-label="周边高德地图"></div>
 <p id="map-status" class="map-status" role="status">正在加载高德地图…</p>
 <div id="map-tools" hidden>
 <button type="button" id="map-reset">重置地图</button>
@@ -128,12 +128,23 @@ def map_widget(community, rows, radius, config, fallback, school=None, nearby_ho
       if (finished) return;
       map = new AMap.Map('live-map', {center: positions[0], zoom: 14, viewMode: '2D'});
       const circle = new AMap.Circle({center:positions[0], radius:data.radius,
-        strokeColor:'#8871cd', strokeWeight:1, fillColor:'#8871cd', fillOpacity:0.08});
+        strokeColor:'#2563eb', strokeWeight:1, fillColor:'#2563eb', fillOpacity:0.08});
       map.add(circle);
       const markers = [];
-      const info = new AMap.InfoWindow({offset:new AMap.Pixel(0,-18)});
+      const info = new AMap.InfoWindow({autoMove:false,offset:new AMap.Pixel(0,-18)});
+      function openPanel(panel,position) {
+        info.setContent(panel); info.open(map,position);
+        requestAnimationFrame(()=>{
+          if(!panel.isConnected)return;
+          const bounds = document.getElementById('live-map').getBoundingClientRect();
+          const rect = panel.getBoundingClientRect();
+          const dx = Math.max(0,bounds.left+22-rect.left) - Math.max(0,rect.right+22-bounds.right);
+          const dy = Math.max(0,bounds.top+22-rect.top) - Math.max(0,rect.bottom+20-bounds.bottom);
+          if(dx||dy)map.panBy(dx,dy,true);
+        });
+      }
       function showInfo(point, index) {
-        const panel = document.createElement('div');
+        const panel = document.createElement('div'); panel.className='map-popup';
         const title = document.createElement('strong'); title.textContent = point.name;
         const address = document.createElement('p'); address.textContent = point.address || '地址未知';
         const note = document.createElement('small'); note.textContent = '已入库参考点 · 入口待核对';
@@ -141,12 +152,12 @@ def map_widget(community, rows, radius, config, fallback, school=None, nearby_ho
         const card = document.getElementById('place-' + point.id);
         if (card) {
           const button = document.createElement('button'); button.type='button'; button.textContent='查看地点卡片';
-          button.onclick = () => {location.hash=card.id; card.focus({preventScroll:true});}; panel.append(button);
+          button.onclick = () => {location.hash=card.id;card.scrollIntoView({block:'nearest'}); card.focus({preventScroll:true});}; panel.append(button);
         } else if (point.kind === 'community') {
           const link = document.createElement('a'); link.textContent='查询该小区周边';
           link.href='/?'+new URLSearchParams({community:String(point.id),radius:String(data.radius),kind:'all'}); panel.append(link);
         }
-        info.setContent(panel); info.open(map,positions[index]);
+        openPanel(panel,positions[index]);
       }
       data.points.forEach((point, i) => {
         const content = document.createElement('button');
@@ -164,10 +175,13 @@ def map_widget(community, rows, radius, config, fallback, school=None, nearby_ho
         map.add(marker); markers.push(marker);
         const card = document.getElementById('place-' + point.id);
         if (card) {
+          card.onmouseenter = () => content.classList.add('hot');
+          card.onmouseleave = () => content.classList.remove('hot');
           const locate = document.createElement('button');
           locate.type = 'button'; locate.className = 'locate-place'; locate.textContent = '在地图中查看';
           locate.onclick = () => {
-            map.setZoomAndCenter(16, positions[i]);
+            if(!visible(point,i)){layer.value='default';setLayer();}
+            map.setZoomAndCenter(16, positions[i],true);
             document.getElementById('live-map').scrollIntoView({block:'center'});
             status.textContent = point.name + ' · 区域参考点，具体入口待核实';
             showInfo(point,i);
@@ -226,7 +240,7 @@ def map_widget(community, rows, radius, config, fallback, school=None, nearby_ho
       document.getElementById('map-box-clear').onclick = clearBox;
       document.getElementById('map-box').onclick = () => {
         if (loadingTool) return;
-        function draw() {clearBox(); tool.rectangle({strokeColor:'#705bae',fillColor:'#8871cd',fillOpacity:.12}); boxStatus.textContent='在地图上按住鼠标拖出矩形。';}
+        function draw() {clearBox(); tool.rectangle({strokeColor:'#163b65',fillColor:'#2563eb',fillOpacity:.12}); boxStatus.textContent='在地图上按住鼠标拖出矩形。';}
         if(tool) {draw(); return;}
         loadingTool=true; boxStatus.textContent='正在加载框选工具…';
         const toolTimeout=setTimeout(()=>{if(loadingTool){loadingTool=false; boxStatus.textContent='框选工具加载超时，可稍后重试。';}},10000);
@@ -266,11 +280,11 @@ def map_widget(community, rows, radius, config, fallback, school=None, nearby_ho
           const thisRequest = ++requestId;
           searchButtons.forEach(button => { button.disabled = true; });
           prevPage.disabled = true; nextPage.disabled = true;
-          clearResults(); liveResults.hidden = true;
+          info.close(); clearResults(); liveResults.hidden = true;
           searchStatus.textContent = '正在查询学校附近的' + keyword + '（第 ' + page + ' 页）…';
           try {
             const query = new URLSearchParams({location:schoolCenter.join(','), radius:'3000',
-              keywords:keyword, offset:'20', page:String(page), output:'json'});
+              keywords:keyword, offset:'10', page:String(page), output:'json'});
             const response = await fetch('/_AMapService/v3/place/around?' + query);
             if (!response.ok) throw new Error('http');
             const result = await response.json();
@@ -280,22 +294,37 @@ def map_widget(community, rows, radius, config, fallback, school=None, nearby_ho
                 const name = String(poi.name || '未命名地点');
                 const address = String(poi.address || '地址未知');
                 const point = String(poi.location || '').split(',').map(Number);
-                const item = document.createElement('div');
+                const item = document.createElement('button'); item.type='button';
                 item.className = 'amap-result';
                 const title = document.createElement('strong'); title.textContent = name;
                 const detail = document.createElement('span'); detail.textContent = address;
                 item.append(title, detail); resultPanel.append(item);
                 if (point.length === 2 && point.every(Number.isFinite)) {
                   const marker = new AMap.Marker({position:point, title:name});
-                  marker.on('click', () => { searchStatus.textContent = name + ' · 高德实时候选'; });
+                  marker.on('click', () => {
+                    resultPanel.querySelectorAll('.active').forEach(el=>el.classList.remove('active'));
+                    item.classList.add('active'); item.scrollIntoView({block:'nearest'});
+                    searchStatus.textContent = name + ' · 高德实时候选'; });
                   map.add(marker); searchMarkers.push(marker);
-                  item.addEventListener('click', () => map.setZoomAndCenter(16, point));
+                  item.onmouseenter = () => marker.setTop?.(true);
+                  item.onmouseleave = () => marker.setTop?.(false);
+                  item.onclick = () => {
+                    map.setZoomAndCenter(16, point,true);
+                    document.getElementById('live-map').scrollIntoView({block:'center'});
+                    const panel=document.createElement('div'); panel.className='map-popup';
+                    panel.append(title.cloneNode(true),detail.cloneNode(true));
+                    openPanel(panel,point);
+                  };
+                } else {
+                  item.disabled=true;
                 }
             }
+            if(searchMarkers.length)map.setFitView(searchMarkers,true,[36,36,36,36],16);
+            status.textContent='学校周边 · 高德实时候选 '+result.pois.length+' 条';
             const reportedTotal = Number.parseInt(result.count, 10);
             const total = Number.isFinite(reportedTotal) && reportedTotal >= 0 ? reportedTotal : result.pois.length;
             activeKeyword = keyword; currentPage = page;
-            totalPages = Math.max(1, Math.ceil(total / 20));
+            totalPages = Math.max(1, Math.ceil(total / 10));
             liveCount.textContent = '接口约 ' + String(total) + ' 条';
             pageLabel.textContent = '第 ' + page + ' / ' + totalPages + ' 页 · 本页 ' + result.pois.length + ' 条';
             pager.hidden = totalPages <= 1;
@@ -325,7 +354,7 @@ def map_widget(community, rows, radius, config, fallback, school=None, nearby_ho
           pager.hidden = true;
           activeKeyword = ''; currentPage = 0; totalPages = 0;
           searchButtons.forEach(button => { button.disabled = false; });
-          searchStatus.textContent = '已清除实时结果。';
+          status.textContent='地图已重置 · 显示收录地点'; searchStatus.textContent = '已清除实时结果。';
           reset.onclick();
         };
       }
@@ -338,6 +367,7 @@ def map_widget(community, rows, radius, config, fallback, school=None, nearby_ho
       reset.onclick();
     } catch (error) { fail('地图或坐标转换失败' + (error.message.startsWith('conversion:') ? '（' + error.message.slice(11) + '）' : '') + '，请检查配置与服务权限'); }
   };
-  document.head.appendChild(sdk);
+  if(document.readyState==='loading') document.addEventListener('DOMContentLoaded',()=>document.head.appendChild(sdk),{once:true});
+  else document.head.appendChild(sdk);
 })();
 </script>'''

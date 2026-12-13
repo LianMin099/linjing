@@ -73,7 +73,8 @@ def main():
                     db.execute("INSERT INTO places(kind,name,address,longitude,latitude,source,built_year,avg_price) VALUES('community',?,?,?,?,?,?,?)", ('分页测试小区%02d'%i,'测试地址',center['longitude'],center['latitude'],'test-only','2020年','45000元/㎡（测试）'))
             filters=pilot_filters({'community':[str(center['id'])],'kind':['all'],'sort':['name'],'bank_page':['2'],'home_page':['2'],'year_min':['2019'],'price_max':['50000']})
             html=pilot_page(db,'test-only',3000,'',False,filters)
-            assert '第 2 / 2 页 · 共 12 条' in html
+            homes=pilot_page(db,'test-only',3000,'',False,dict(filters,view='homes'))
+            assert '第 2 / 2 页 · 共 12 条' in homes and 'id="saved-places"' not in homes
             assert '当前结果 · 15 处' in html and '第 2 / 2 页 · 共 15 条' in html
             assert '地图银行标记与当前页同步' in html and 'id="saved-places"' in html
             print('通过：筛选数值严格解析、未知值排除、银行排序/分页、小区筛选/分页。构造测试数据。')

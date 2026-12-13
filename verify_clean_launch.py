@@ -90,7 +90,7 @@ def main():
             db.close()
             post(opener, url, '/login', {'token': token, 'radius': 3000,
                  'community': '', 'kind': 'all', 'code': code})
-            with opener.open(url + '/', timeout=5) as response:
+            with opener.open(url + '/?view=queue', timeout=5) as response:
                 assert '优先核验队列' in response.read().decode('utf-8')
             reviewed = post(opener, url, '/review', {'token': token, 'radius': 3000,
                  'community': '', 'kind': 'all', 'id': correction_id, 'decision': 'approve'})
