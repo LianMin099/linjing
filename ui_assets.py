@@ -327,8 +327,11 @@ button.text-btn:hover{color:#132e23}
 .find-top{padding:22px var(--pad) 14px}
 .find-top h1{font-size:21px;color:var(--blue)}
 .finder form.filters{display:grid;grid-template-columns:minmax(0,1fr) 46px;gap:10px 0;margin:0;padding:0 var(--pad) 14px}
-.finder .filters label{height:46px;display:flex;align-items:center;gap:7px;background:#f4f6f3;padding-left:12px;color:#3f6455;border:0;border-radius:10px 0 0 10px}
-.finder .filters label select{background:none;color:#14291f;border:none;font-weight:600;padding-left:0;font-size:15px}
+.finder .filters label{height:46px;display:flex;align-items:center;gap:7px;background:#f4f6f3;padding:0 10px 0 12px;color:#3f6455;border:0;border-radius:10px 0 0 10px}
+.finder .filters label select{background:none;color:#14291f;border:none;font-weight:600;padding:0 10px 0 0;font-size:15px;height:100%;flex:1;border-radius:0}
+.finder .filters label:hover{box-shadow:inset 0 0 0 1px #7ba791}
+.finder .filters label:focus-within{outline:2px solid var(--blue);outline-offset:-2px;background:white}
+.finder .filters label select:focus{outline:none}
 .finder .filters button{grid-column:2;border-radius:0 10px 10px 0;padding:0;height:46px}
 .tune{grid-column:1/-1;gap:8px}
 .tune select{font-size:13px;background:#f4f6f3;border:0;border-radius:8px;min-height:34px;color:#38473f;padding:4px 8px;flex:1.2 1 0}
@@ -475,7 +478,7 @@ button.text-btn:hover{color:#132e23}
 .v-explore dialog>details[open] input{margin-top:5px}
 .v-explore dialog>details[open] label{display:block}
 .v-explore dialog>details[open]>form button{justify-self:start}
-.finder select:hover{box-shadow:inset 0 0 0 1px #7ba791}
+.tune select:hover{box-shadow:inset 0 0 0 1px #7ba791}
 .finder form[aria-busy=true] button .icon{display:none}
 .finder form[aria-busy=true] button:before,#amap-live-results[aria-busy=true] #amap-search-status:before{
   content:'';display:inline-block;width:14px;height:14px;border-radius:50%;border:2px solid currentColor;border-right-color:transparent;vertical-align:middle
@@ -490,7 +493,7 @@ button.text-btn:hover{color:#132e23}
 @keyframes fade-in{from{opacity:0}}
 @keyframes spin{to{transform:rotate(360deg)}}
 @media(prefers-reduced-motion:no-preference){
-  .public :is(button,select,.num,.place-result,.more:after,#menu a),.canvas #layers summary{
+  .public :is(button,select,.num,.place-result,.more:after,#menu a),.finder .filters label,.canvas #layers summary{
     transition:background-color .18s,color .18s,box-shadow .18s,transform .18s,opacity .18s
   }
   .public button:enabled:active:not(.locate-place,.amap-result,.live-pin){transform:scale(.96)}
