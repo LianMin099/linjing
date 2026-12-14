@@ -136,6 +136,31 @@ def map_widget(community, rows, radius, config, fallback, school=None, nearby_ho
         strokeColor:'#286b56', strokeWeight:1, fillColor:'#286b56', fillOpacity:0.035});
       map.add(circle);
       const markers = [];
+      const pins = [];
+      const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
+      let selectedPin, selectedRow;
+      function selectPoint(pin, row) {
+        selectedPin?.classList.remove('chosen');
+        selectedRow?.classList.remove('selected');
+        selectedPin = pin;
+        selectedRow = row;
+        pin?.classList.add('chosen');
+        row?.classList.add('selected');
+      }
+      function linkPreview(row, pin, marker, name) {
+        pin.dataset.label = name;
+        function preview() {
+          const active = row.matches(':hover,:focus-visible,:has(:focus-visible)') ||
+                         pin.matches(':hover,:focus-visible');
+          row.classList.toggle('preview', active);
+          pin.classList.toggle('hot', active);
+          marker.setTop?.(active);
+        }
+        for (const element of [row, pin]) {
+          for (const event of ['mouseenter','mouseleave','focusin','focusout'])
+            element.addEventListener(event, preview);
+        }
+      }
       const info = new AMap.InfoWindow({autoMove:false,offset:new AMap.Pixel(0,-18)});
       function openPanel(panel,position) {
         info.setContent(panel); info.open(map,position);
@@ -155,11 +180,11 @@ def map_widget(community, rows, radius, config, fallback, school=None, nearby_ho
         const note = document.createElement('small'); note.textContent = '已入库参考点 · 入口待核对';
         panel.append(title,address,note);
         const card = document.getElementById('place-' + point.id);
+        selectPoint(pins[index],card);
         if (card) {
-          document.querySelectorAll('.place-result').forEach(el=>el.classList.toggle('selected',el===card));
           const list=card.parentNode;
           if(card.offsetTop<list.scrollTop || card.offsetTop+card.offsetHeight>list.scrollTop+list.clientHeight)
-            list.scrollTop=card.offsetTop;
+            list.scrollTo({top:card.offsetTop,behavior:reducedMotion.matches?'instant':'smooth'});
           const button = document.createElement('button'); button.type='button'; button.textContent='查看详情';
           button.onclick = () => card.querySelector('[data-open]').click(); panel.append(button);
         } else if (point.kind === 'community') {
@@ -181,11 +206,10 @@ def map_widget(community, rows, radius, config, fallback, school=None, nearby_ho
           showInfo(point,i);
           status.textContent = point.name + ' · 区域参考点，具体入口待核实';
         });
-        map.add(marker); markers.push(marker);
+        map.add(marker); markers.push(marker); pins.push(content);
         const card = document.getElementById('place-' + point.id);
         if (card) {
-          card.onmouseenter = () => content.classList.add('hot');
-          card.onmouseleave = () => content.classList.remove('hot');
+          linkPreview(card,content,marker,point.name);
           const locate = card.querySelector('.locate-place');
           locate.onclick = () => {
             if(!visible(point,i)){layer.value='default';setLayer();}
@@ -238,6 +262,7 @@ def map_widget(community, rows, radius, config, fallback, school=None, nearby_ho
       map.on('zoomend', separateMarkers);
       map.on('moveend', separateMarkers);
       function setLayer() {
+        selectPoint(null,null);
         markers.forEach((marker,i)=>{if(visible(data.points[i],i)) marker.show(); else marker.hide();});
         separateMarkers();
         info.close(); matchingBox();
@@ -280,7 +305,9 @@ def map_widget(community, rows, radius, config, fallback, school=None, nearby_ho
         liveResults.insertBefore(resultPanel, pager);
         const liveTab=document.getElementById('live-mode'), savedTab=document.getElementById('saved-mode');
         liveTab.disabled=false;
+        liveTab.removeAttribute('title');
         function switchMode(live){
+          selectPoint(null,null);
           liveTab.setAttribute('aria-pressed',live);
           savedTab.setAttribute('aria-pressed',!live);
           liveResults.hidden=!live;
@@ -301,17 +328,20 @@ def map_widget(community, rows, radius, config, fallback, school=None, nearby_ho
         const restore = reset.onclick;
         reset.onclick=()=>{
           if(liveResults.hidden)return restore();
+          selectPoint(null,null);
           info.close();
           if(searchMarkers.length)map.setFitView(searchMarkers,true,[36,36,36,36],16);
           else map.setZoomAndCenter(14,schoolCenter,true);
         };
         function clearResults() {
+          selectPoint(null,null);
           map.remove(searchMarkers);
           searchMarkers = [];
           resultPanel.replaceChildren();
         }
         async function search(keyword, page) {
           const thisRequest = ++requestId;
+          liveResults.setAttribute('aria-busy','true');
           searchButtons.forEach(button => { button.disabled = true; });
           prevPage.disabled = true; nextPage.disabled = true;
           info.close(); clearResults(); pager.hidden=true; liveCount.textContent='';
@@ -341,14 +371,15 @@ def map_widget(community, rows, radius, config, fallback, school=None, nearby_ho
                   badge.setAttribute('aria-label',name);
                   const marker = new AMap.Marker({position:point, title:name,content:badge,anchor:'center'});
                   marker.on('click', () => {
-                    resultPanel.querySelectorAll('.active').forEach(el=>el.classList.remove('active'));
-                    item.classList.add('active'); resultPanel.scrollTop=item.offsetTop;
+                    selectPoint(badge,item);
+                    info.close();
+                    resultPanel.scrollTo({top:item.offsetTop,behavior:reducedMotion.matches?'instant':'smooth'});
                     document.body.classList.remove('show-map');
                     searchStatus.textContent = ''; });
                   map.add(marker); searchMarkers.push(marker);
-                  item.onmouseenter = () => marker.setTop?.(true);
-                  item.onmouseleave = () => marker.setTop?.(false);
+                  linkPreview(item,badge,marker,name);
                   item.onclick = () => {
+                    selectPoint(badge,item);
                     map.setZoomAndCenter(16, point,true);
                     document.body.classList.add('show-map');
                     const panel=document.createElement('div'); panel.className='map-popup';
@@ -378,7 +409,10 @@ def map_widget(community, rows, radius, config, fallback, school=None, nearby_ho
             if (thisRequest === requestId)
               searchStatus.textContent = '学校坐标转换或地点搜索失败，请检查服务权限或稍后再试。';
           } finally {
-            if (thisRequest === requestId) searchButtons.forEach(button => { button.disabled = false; });
+            if (thisRequest === requestId) {
+              liveResults.removeAttribute('aria-busy');
+              searchButtons.forEach(button => { button.disabled = false; });
+            }
           }
         }
         searchButtons.forEach(button => {
@@ -390,6 +424,7 @@ def map_widget(community, rows, radius, config, fallback, school=None, nearby_ho
         nextPage.onclick = () => { if (currentPage < totalPages) search(activeKeyword, currentPage + 1); };
         document.getElementById('amap-search-clear').onclick = () => {
           ++requestId;
+          liveResults.removeAttribute('aria-busy');
           clearResults();
           info.close(); liveCount.textContent='';
           pager.hidden = true;

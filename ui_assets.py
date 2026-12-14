@@ -74,6 +74,7 @@ if(atlas){
   atlas.querySelectorAll('dialog').forEach(dialog=>document.body.append(dialog));
   const form=atlas.querySelector('.filters');
   form.addEventListener('change',()=>form.requestSubmit());
+  form.addEventListener('submit',()=>form.setAttribute('aria-busy','true'));
   document.getElementById('mobile-switch').onclick=()=>document.body.classList.add('show-map');
   document.getElementById('back-list').onclick=()=>document.body.classList.remove('show-map');
   document.querySelectorAll('.locate-place').forEach(btn=>btn.addEventListener('click',()=>{
@@ -334,7 +335,12 @@ button.text-btn:hover{color:#132e23}
 .tune select:first-child{flex:.88 1 0}
 .modes{gap:4px;margin:0 var(--pad);padding:4px;border-radius:10px;background:#edf2ee}
 .modes button{flex:1;color:#52645a;border:0;background:none;padding:0 6px;min-height:32px;border-radius:7px;font-size:14px;white-space:nowrap}
-.modes button[aria-pressed=true]{background:white;color:var(--blue);box-shadow:0 1px 4px #182a2226}
+.mode-tabs{display:flex;flex:1;position:relative;isolation:isolate;min-width:0}
+.mode-tabs:before{content:'';position:absolute;inset:0 50% 0 0;border-radius:7px;background:white;box-shadow:0 1px 5px #182a2226;z-index:-1}
+.mode-tabs:has(#live-mode[hidden]):before{right:0}
+.real .mode-tabs:before{transform:translateX(100%)}
+.modes button[aria-pressed=true]{color:var(--blue)}
+.mode-tabs button:enabled:hover{color:#123d30;background:#205c4b0a}
 .caption,.finder-foot{padding:12px var(--pad);font-size:12px;color:#69756f}
 .finder-foot{border-top:1px solid var(--line);margin-top:auto}
 .saved-places,#amap-live-results{display:flex;flex:1;min-height:0;flex-direction:column;margin:0;padding:0;border:none;border-radius:0;box-shadow:none}
@@ -343,9 +349,12 @@ button.text-btn:hover{color:#132e23}
 .results-list{padding-inline:10px}
 .finder .place-result{border:0;border-radius:11px;padding:0;box-shadow:none;position:relative}
 .finder .place-result:after{content:'';position:absolute;bottom:0;left:var(--pad);right:var(--pad);height:1px;background:#edf0ed}
-.finder .place-result.selected{background:#edf5f0;box-shadow:inset 3px 0 var(--blue)}
+.finder .place-result.selected,.finder .amap-result.selected{background:#e6f3eb;box-shadow:inset 3px 0 var(--blue)}
 .finder .place-result.selected:after{display:none}
-.finder .place-result:hover,.finder .amap-result:hover,.finder .amap-result.active{background:#f3f7f3;color:#18392f}
+.finder :is(.place-result,.amap-result):is(:hover,.preview):not(.selected){background:#eff6f1;color:#18392f}
+.place-result:is(.preview,.selected) .num{background:var(--blue);color:white}
+.place-result:is(.preview,.selected) .num.atm{background:#945619}
+.place-result:is(.preview,.selected) .more{font-weight:700}
 .finder .locate-place{display:grid;grid-template-columns:26px minmax(0,1fr) auto;align-items:start;gap:11px;padding:18px 11px;text-align:left;background:none;color:#1a2822;border:none;border-radius:0;margin:0}
 .num{width:25px;height:25px;border-radius:9px;background:#e0eee6;color:#22523e;font-size:13px;display:grid;place-items:center}
 .num.atm{background:#f7ecdc;color:#8f5723}
@@ -375,6 +384,15 @@ button.text-btn:hover{color:#132e23}
 .canvas .live-pin.community{background:#253430}
 .canvas .live-pin.atm,.canvas .legend span:last-child:before{background:#a5692d}
 .canvas .live-pin{box-shadow:0 2px 7px #112b2345}
+.canvas .live-pin:is(.hot,.chosen){outline:0;box-shadow:0 0 0 5px #205c4b36,0 5px 14px #112b2355}
+.canvas .live-pin.hot:not(.chosen):after{
+  content:attr(data-label);position:absolute;bottom:calc(100% + 9px);left:50%;transform:translateX(-50%);
+  white-space:nowrap;max-width:min(230px,55vw);overflow:hidden;text-overflow:ellipsis;
+  padding:7px 12px;background:#193c32;color:white;border-radius:9px;box-shadow:0 4px 16px #172f2c30;
+  pointer-events:none;font-size:13px
+}
+.canvas .live-pin{position:relative}
+.canvas:has(.map-popup) .live-pin.hot:after{display:none}
 .canvas #map-tools{position:absolute;right:16px;top:16px;display:flex;flex-direction:column;align-items:stretch;gap:0;padding:3px;width:46px;border-radius:14px}
 .canvas #map-tools button,#layers summary{display:grid;place-items:center;font-size:13px;background:white;border:0;color:#223d31;padding:7px;min-height:34px;border-radius:9px;cursor:pointer}
 .canvas #map-tools button:hover,#layers summary:hover{background:#f0f4f0}
@@ -442,4 +460,60 @@ button.text-btn:hover{color:#132e23}
 }
 
 
+/* Motion follows the current selection and never changes the map's hit areas. */
+.v-explore dialog::backdrop{background:#132f2a52;backdrop-filter:blur(4px)}
+.v-explore dialog[id^="detail-"]{margin:12px 12px 12px auto;height:calc(100dvh - 24px);max-height:none;border-radius:20px;width:min(452px,94vw)}
+.v-explore dialog[id^="detail-"] h2{font-size:21px;line-height:1.45}
+.v-explore dialog>details{padding:14px 0}
+.v-explore dialog>details summary{display:flex;align-items:center;justify-content:space-between;font-weight:600;list-style:none}
+.v-explore dialog>details summary:after{content:'';width:7px;height:7px;border:solid currentColor;border-width:0 1.5px 1.5px 0;transform:rotate(45deg);margin-right:5px}
+.v-explore dialog>details[open] summary:after{transform:rotate(225deg)}
+.v-explore dialog .service-info ul{padding:15px 16px;list-style:none;background:#f3f7f4;border-radius:12px}
+.v-explore dialog .service-info li:last-child{margin-bottom:0}
+.v-explore dialog>details[open] summary{margin-bottom:12px}
+.v-explore dialog>details[open]>form{display:grid;gap:12px}
+.v-explore dialog>details[open] input{margin-top:5px}
+.v-explore dialog>details[open] label{display:block}
+.v-explore dialog>details[open]>form button{justify-self:start}
+.finder select:hover{box-shadow:inset 0 0 0 1px #7ba791}
+.finder form[aria-busy=true] button .icon{display:none}
+.finder form[aria-busy=true] button:before,#amap-live-results[aria-busy=true] #amap-search-status:before{
+  content:'';display:inline-block;width:14px;height:14px;border-radius:50%;border:2px solid currentColor;border-right-color:transparent;vertical-align:middle
+}
+#amap-search-status:before{margin-right:8px}
+@media(max-width:640px){
+  .v-explore dialog[id^="detail-"]{margin:auto 0 0;width:100%;max-width:none;height:auto;max-height:87dvh;padding:20px;border-radius:20px 20px 0 0}
+}
+@keyframes enter-panel{from{opacity:0;transform:translateY(10px)}}
+@keyframes enter-detail{from{opacity:0;transform:translateX(48px)}}
+@keyframes enter-sheet{from{opacity:0;transform:translateY(40px)}}
+@keyframes fade-in{from{opacity:0}}
+@keyframes spin{to{transform:rotate(360deg)}}
+@media(prefers-reduced-motion:no-preference){
+  .public :is(button,select,.num,.place-result,.more:after,#menu a),.canvas #layers summary{
+    transition:background-color .18s,color .18s,box-shadow .18s,transform .18s,opacity .18s
+  }
+  .public button:enabled:active:not(.locate-place,.amap-result,.live-pin){transform:scale(.96)}
+  .public #menu a:hover .icon,.finder .more:hover:after{transform:translateX(3px)}
+  .public #menu .icon{transition:transform .18s}
+  .v-explore dialog>details summary:after{transition:transform .18s}
+  .mode-tabs:before{transition:transform .28s cubic-bezier(.2,.8,.2,1)}
+  .finder .place-result.preview .num,.canvas .live-pin.hot{transform:scale(1.12)}
+  .canvas .live-pin.hot:after{animation:fade-in .15s}
+  .finder .place-result,.finder .amap-result,.map-popup,#layers[open],.v-explore dialog[open],.v-explore dialog details[open]>:not(summary),.notice{
+    animation:enter-panel .24s ease-out backwards
+  }
+  .finder :is(.place-result,.amap-result):nth-child(2){animation-delay:35ms}
+  .finder :is(.place-result,.amap-result):nth-child(3){animation-delay:70ms}
+  .finder :is(.place-result,.amap-result):nth-child(n+4){animation-delay:105ms}
+  .v-explore dialog[open]::backdrop{animation:fade-in .22s}
+  .v-explore dialog[open][id^="detail-"]{animation:enter-detail .3s cubic-bezier(.2,.8,.2,1)}
+  .finder form[aria-busy=true] button:before,#amap-live-results[aria-busy=true] #amap-search-status:before{animation:spin .7s linear infinite}
+  @media(max-width:900px){
+    .show-map .canvas,.public #toggle[aria-expanded=true]+nav{animation:enter-panel .24s ease-out}
+  }
+  @media(max-width:640px){
+    .v-explore dialog[open][id^="detail-"]{animation-name:enter-sheet}
+  }
+}
 """

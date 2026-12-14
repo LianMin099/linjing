@@ -652,7 +652,7 @@ def pilot_page(db, token, radius, notice, is_admin, filters, map_config=None):
         f'<div class="place-meta"><span class="badge {row["kind"]}-badge">{"ATM" if row["kind"] == "atm" else "银行网点"}</span>'
         f'<span class="badge">版本 {row["version"]}</span></div>'
         f'<p class="verification-state">{verification_state(row, checks.get(row["id"]))}</p>'
-        + f'<details><summary>网点服务资料</summary><ul>{place_detail_html(row, BANK_FIELDS)}</ul></details>'
+        + f'<details class="service-info" open><summary>网点服务资料</summary><ul>{place_detail_html(row, BANK_FIELDS)}</ul></details>'
         + f'<details><summary>查看来源与核验状态</summary>{verification_evidence(checks.get(row["id"]))}{place_sources(references.get(row["id"]))}</details>'
         + community_links(db, row)
         + f'<details><summary>提交地址纠错</summary><form method="post" action="/correction">{hidden}'
@@ -676,7 +676,7 @@ def pilot_page(db, token, radius, notice, is_admin, filters, map_config=None):
     </form>
     <dialog id="community-info"><form method="dialog"><button class="plain">关闭 ×</button></form>
       <h2>{escape(community['name'])}</h2><p>{escape(community["address"])}</p><ul>{place_detail_html(community, COMMUNITY_FIELDS)}</ul><p>{verification_state(community, checks.get(community["id"]))}</p>{verification_evidence(checks.get(community["id"]))}{place_sources(references.get(community["id"]))}</dialog>
-    <div class="modes"><button id="saved-mode" aria-pressed="true">附近网点</button><button id="live-mode" aria-pressed="false" disabled title="需在线地图">高德实时</button>
+    <div class="modes"><div class="mode-tabs"><button id="saved-mode" aria-pressed="true">附近网点</button><button id="live-mode" aria-pressed="false" disabled title="需在线地图">高德实时</button></div>
     <button id="mobile-switch" type="button">查看地图</button></div>
     <section class="saved-places" id="saved-places">
     <div class="caption"><span>当前结果 · {len(rows)} 处</span><span>直线距离</span></div>
