@@ -4,6 +4,8 @@ import re
 from urllib.parse import parse_qsl, urlencode, urlsplit
 from urllib.request import build_opener, HTTPRedirectHandler, Request
 
+from ui_assets import icon
+
 
 class NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, *args, **kwargs):
@@ -61,8 +63,8 @@ def map_widget(community, rows, radius, config, fallback, school=None, nearby_ho
 <p id="map-status" class="map-status" role="status">正在加载高德地图…</p>
 <div id="map-tools" hidden>
 <button type="button" id="zoom-in" aria-label="放大">＋</button><button type="button" id="zoom-out" aria-label="缩小">−</button>
-<button type="button" id="map-reset">重置地图</button>
-<details id="layers"><summary>图层与框选</summary><label>入库图层 <select id="map-layer"><option value="default">当前查询</option><option value="all">银行和小区</option><option value="bank">仅银行和 ATM</option><option value="community">仅小区</option></select></label>
+<button type="button" id="map-reset" aria-label="重置地图" title="重置地图">''' + icon('recenter') + '''</button>
+<details id="layers"><summary aria-label="图层与框选" title="图层与框选">''' + icon('layers') + '''</summary><label>入库图层 <select id="map-layer"><option value="default">当前查询</option><option value="all">银行和小区</option><option value="bank">仅银行和 ATM</option><option value="community">仅小区</option></select></label>
 <button type="button" id="map-box">框选地点</button><button type="button" id="map-box-clear">清除框选</button>
 <p id="map-box-status" role="status">图层和框选只作用于当前查询范围内的入库标记，不改变地点列表；高德临时候选独立显示。</p><ul id="map-box-list"></ul></details>
 </div>

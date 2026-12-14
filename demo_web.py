@@ -668,7 +668,7 @@ def pilot_page(db, token, radius, notice, is_admin, filters, map_config=None):
     total = inventory.get('bank',0)+inventory.get('atm',0)
     return render(f"""<div class="atlas">
     <div class="finder">
-    <div class="find-top"><h1>探索周边</h1><button class="text-btn" data-open="about">{icon('info')} 查询说明</button></div>
+    <div class="find-top"><h1>附近的银行与 ATM</h1><button class="text-btn" data-open="about">{icon('info')} 查询说明</button></div>
     <form class="filters" action="/" method="get">
       <label>{icon("pin")}<select name="community" aria-label="所在小区">{community_options}</select></label>
       <button aria-label="查已入库地点" title="查已入库地点">{icon("search")}</button>
