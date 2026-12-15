@@ -250,41 +250,30 @@ def location_diagram(community, rows, radius):
     meters_per_degree = 111195
     longitude_scale = math.cos(math.radians(community['latitude']))
     markers = []
-    drawn_points = [(center, center)]
     for number, row in enumerate(rows, 1):
         x = center + (row['longitude'] - community['longitude']) * meters_per_degree * longitude_scale * scale
         y = center - (row['latitude'] - community['latitude']) * meters_per_degree * scale
-        source_x, source_y = x, y
-        if any(math.hypot(x - a, y - b) < 21 for a, b in drawn_points):
-            options = (
-                (source_x + offset * math.cos(math.radians(angle)),
-                 source_y + offset * math.sin(math.radians(angle)))
-                for offset in (24, 40, 56) for angle in range(-90, 270, 45)
-            )
-            x, y = next(((a, b) for a, b in options if 14 <= a <= 286 and 26 <= b <= 286
-                         and all(math.hypot(a - px, b - py) >= 21 for px, py in drawn_points)), (x, y))
-            if (x, y) != (source_x, source_y):
-                markers.append(f'<line x1="{source_x:.1f}" y1="{source_y:.1f}" '
-                               f'x2="{x:.1f}" y2="{y:.1f}" stroke="#78948a"/>')
-        drawn_points.append((x, y))
+        if x == center and y == center:
+            markers.append('<line x1="150" y1="150" x2="150" y2="128" stroke="#285e51"/>')
+            y -= 22
         color = '#285e51' if row['kind'] == 'bank' else '#c99c5d'
         name = escape(row['name'], quote=True)
         markers.append(f'<a href="#place-{row["id"]}" aria-label="查看 {name} 的详情">'
                        f'<g data-kind="{row["kind"]}"><title>{name}</title>'
-                       f'<circle cx="{x:.1f}" cy="{y:.1f}" r="9.5" fill="{color}"/>'
+                       f'<circle cx="{x:.1f}" cy="{y:.1f}" r="11" fill="{color}"/>'
                        f'<text x="{x:.1f}" y="{y + 4:.1f}" fill="white">{number}</text></g></a>')
     return f'''
     <figure class="location-diagram">
       <svg viewBox="0 0 300 300" role="group" aria-labelledby="location-title location-description">
         <title id="location-title">相对位置示意图</title>
         <desc id="location-description">以所选小区为中心，上北下南，编号与查询列表对应。</desc>
-        <circle cx="150" cy="150" r="122" fill="#e4eee9" stroke="#93b0a5" stroke-dasharray="4 4"/><circle cx="150" cy="150" r="61" fill="none" stroke="#a6beb5" stroke-dasharray="3 4"/>
-        <path d="M28 150h244 M150 28v244" stroke="#a6beb5"/>
+        <circle cx="150" cy="150" r="122" fill="#e4efff" stroke="#93bcf8" stroke-dasharray="4 4"/><circle cx="150" cy="150" r="61" fill="none" stroke="#b6d1f5" stroke-dasharray="3 4"/>
+        <path d="M28 150h244 M150 28v244" stroke="#b6d1f5"/>
         <text x="150" y="19">↑ 北</text>
         <circle cx="150" cy="150" r="7" fill="#253430"/>
         {''.join(markers)}
       </svg>
-      <figcaption>中心深色点为小区，绿色为银行，金色为 ATM。虚线圆表示 {radius:,} 米查询范围。点编号可查看详情。重叠时用细线标示原位置。图中不含道路。</figcaption>
+      <figcaption>中心深色点为小区，绿色为银行，金色为 ATM。虚线圆表示 {radius:,} 米查询范围。点编号可查看地点详情。位置来自样本参考坐标，图中不含道路。</figcaption>
     </figure>'''
 
 
@@ -805,12 +794,8 @@ def pilot_page(db, token, radius, notice, is_admin, filters, map_config=None):
     )
     total = inventory.get('bank',0)+inventory.get('atm',0)
     return render(f"""<div class="atlas">
-    <div class="explore-intro">
-      <h1>附近的银行与 ATM</h1>
-      <button class="text-btn" data-open="about">{icon('info')} 查询说明</button>
-    </div>
     <div class="finder">
-    <div class="find-top"><h2>从小区出发</h2></div>
+    <div class="find-top"><h1>附近的银行与 ATM</h1><button class="text-btn" data-open="about">{icon('info')} 查询说明</button></div>
     <form class="filters" action="/" method="get">
       <label>{icon("pin")}<select name="community" aria-label="所在小区">{community_options}</select></label>
       <button aria-label="查已入库地点" title="查已入库地点">{icon("search")}</button>
@@ -821,7 +806,7 @@ def pilot_page(db, token, radius, notice, is_admin, filters, map_config=None):
     <div class="modes"><div class="mode-tabs"><button id="saved-mode" aria-pressed="true">附近网点</button><button id="live-mode" aria-pressed="false" disabled title="需在线地图">高德实时</button></div>
     <button id="mobile-switch" type="button">查看地图</button></div>
     <section class="saved-places" id="saved-places">
-    <div class="caption"><strong>当前结果 · {len(rows)} 处</strong><span>直线距离</span></div>
+    <div class="caption"><span>当前结果 · {len(rows)} 处</span><span>直线距离</span></div>
     {('<ul class="results-list">' + results + '</ul>') if results else '<div class="empty"><strong>附近没有匹配的网点</strong><p>试试扩大范围或切换设施类型。</p></div>'}
     {bank_nav}</section>
     <section id="amap-live-results" hidden><div id="live-slot"></div><div class="caption"><span id="amap-live-count"></span><span>仅临时展示</span></div>
