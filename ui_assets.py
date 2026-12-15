@@ -609,4 +609,59 @@ button.text-btn:hover{color:#132e23}
 .reach-list i,.reach-list svg{display:none}
 .reach h2{font-size:16px}.reach-ring{width:32%}.reach-summary{gap:6%}
 }
+
+/* Explore workspace */
+.v-explore .atlas{
+  width:min(100%,1536px);margin-inline:auto;grid-template-rows:auto minmax(0,1fr);
+  gap:18px;padding:12px clamp(16px,3vw,46px) 24px;background:transparent
+}
+.explore-intro{
+  grid-column:1/-1;display:flex;justify-content:space-between;align-items:center;
+  gap:16px;padding:14px 0 4px
+}
+.explore-intro h1{margin:0;font-size:clamp(24px,3vw,40px);line-height:1.2;letter-spacing:-.035em;color:#172d25}
+.explore-intro .text-btn{border:1px solid #d8e2dd;padding:7px 12px;border-radius:8px;background:white;white-space:nowrap}
+.v-explore .finder,.v-explore .canvas{border-color:#dce5e0;border-radius:16px;box-shadow:0 5px 18px #20342808}
+.v-explore .finder{--pad:20px}
+.find-top h2{font-size:17px;line-height:1.4;margin:0;color:#263d34}
+.v-explore .find-top{padding:20px var(--pad) 10px}
+.v-explore .finder .filters label{border:1px solid #cddbd4;border-right:0;background:#f7f9f8}
+.v-explore .finder .filters label select{min-width:0}
+.v-explore .tune select{background:white;border:1px solid #dde6e1;min-width:0}
+.v-explore .modes{margin-top:2px}
+.v-explore .caption strong{color:#293f35;font-size:14px}
+.v-explore .caption{padding-top:18px;padding-bottom:10px}
+.v-explore .results-list{padding-inline:14px}
+.v-explore .finder .place-result{margin-bottom:7px;border:1px solid #e2eae5;background:#fbfcfb}
+.v-explore .finder .place-result:after{content:none}
+.v-explore .finder .place-result.selected{background:#e6f3eb}
+.v-explore .finder .locate-place{padding:12px 10px 16px;min-height:72px}
+.v-explore .finder li .more{bottom:3px}
+.v-explore .canvas.offline{background:#f4f8f5}
+.v-explore .canvas.offline .map-shell{height:100%;display:flex;flex-direction:column}
+.v-explore .canvas.offline .map-status{padding:13px 18px;margin:0;background:white;color:#53665c;border-bottom:1px solid #dae5df;font-size:13px}
+.v-explore .canvas.offline .location-diagram{flex:1;display:flex;flex-direction:column;justify-content:center;margin:0;padding:12px 20px;background:radial-gradient(#d7e4dd 1px,transparent 1px) 0 0/17px 17px;min-height:0}
+.v-explore .canvas.offline .location-diagram svg{width:min(100%,480px);height:calc(100% - 52px);max-height:54vh}
+.v-explore .canvas.offline .location-diagram figcaption{background:#fffffff0;border:1px solid #dce5e0;border-radius:10px;padding:10px 12px;margin:0 auto;max-width:500px;color:#52665b}
+@media(max-width:900px){
+  .v-explore .atlas{display:flex;flex-direction:column;gap:12px;padding:14px 12px 12px}
+  .v-explore .explore-intro{padding:0;min-height:34px;gap:8px}
+  .v-explore .explore-intro h1{font-size:clamp(19px,6vw,25px)}
+  .v-explore .explore-intro .text-btn{min-height:32px;padding:2px 6px;font-size:12px}
+  .v-explore .finder,.v-explore .canvas{inset:60px 12px 12px}
+  .v-explore .finder{--pad:14px}
+  .v-explore .find-top{padding-top:13px}
+  .v-explore .caption{padding-top:12px}
+}
+@media(max-width:360px){
+  .v-explore .explore-intro .icon{display:none}
+  .v-explore .tune select{padding-inline:4px}
+}
+.v-explore .modes:has(#live-mode[hidden]){display:none}
+.v-explore .canvas.offline .map-status{border-radius:0}
+@media(max-width:900px){
+  .v-explore .modes:has(#live-mode[hidden]){display:flex;background:transparent;padding:0}
+  .v-explore .modes:has(#live-mode[hidden]) .mode-tabs{display:none}
+  .v-explore .modes:has(#live-mode[hidden]) #mobile-switch{margin:0;width:100%;padding:7px 12px}
+}
 """
