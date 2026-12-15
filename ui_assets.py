@@ -47,7 +47,7 @@ def shell(view, content, notice, signed, hidden, filters):
         if key=='explore':
             params['bank_page']=1
         links.append(f'<a{state} href="/?{escape(urlencode(params))}">{icon(symbol)}{text}</a>')
-    title = items[view][0]
+    title = '网点覆盖统计' if view == 'statistics' else items[view][0]
     scope = '管理中心' if admin else '校园周边'
     message = f'<div class="notice" role="alert">{escape(notice)}</div>' if notice else ''
     account = (f'<form method="post" action="/logout"><span>管理员</span><button class="plain">退出登录</button>{hidden}</form>'
@@ -568,5 +568,45 @@ button.text-btn:hover{color:#132e23}
   @media(max-width:640px){
     .v-explore dialog[open][id^="detail-"]{animation-name:enter-sheet}
   }
+}
+
+.reach{font-variant-numeric:tabular-nums;margin-bottom:20px}
+.reach-tools,.reach-tools div,.reach-summary{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.reach-tools{font-size:14px;color:var(--muted);margin-bottom:14px}
+.reach-tools div{background:#e6ebe7;padding:4px;border-radius:10px;gap:2px}
+.reach-tools div a{padding:5px 19px;text-decoration:none;color:#486058;border-radius:7px}
+.reach-tools a[aria-current=true]{background:white;color:#174e40;box-shadow:0 1px 4px #1232;font-weight:700}
+.reach-grid{display:grid;grid-template-columns:1fr 1.15fr;gap:16px}
+.reach .surface,.reach-summary{padding:22px 26px;margin:0;border-radius:16px}
+.reach-summary{justify-content:center;gap:8%;background:linear-gradient(115deg,#133f36,#266050);color:white}
+.reach h2{margin:0;font-size:17px}
+.reach-summary h2,.reach-summary p{color:white}
+.reach-summary p{margin:8px 0 0;color:#d3e7df}
+.reach-summary b{font-size:32px;color:white}
+.reach-ring{width:35%;max-width:144px;aspect-ratio:1;display:grid;place-items:center;border-radius:50%;background:conic-gradient(#acf1ca var(--share),#ffffff26 0)}
+.reach-ring strong{display:grid;place-items:center;background:#194b40;width:85%;height:85%;border-radius:50%;font-size:clamp(21px,2.4vw,36px);color:white}
+.reach ul{list-style:none;padding:0;margin:14px 0 0;display:grid;gap:10px}
+.reach li,.reach-list>*{display:grid;align-items:center;gap:12px;font-size:14px}
+.reach li{grid-template-columns:60px 1fr 56px}
+.reach li strong{text-align:right}
+.reach i{display:block;background:#edf2ef;height:10px;border-radius:6px;overflow:hidden}
+.reach i b{display:block;height:100%;background:#609f8a;border-radius:inherit}
+.reach li:nth-child(2) b{background:#175641}
+.reach .reach-note{font-size:13px;color:var(--muted);margin:13px 2px 20px}
+#breakdown{scroll-margin-top:84px}
+.reach-list>*{grid-template-columns:1.3fr 1fr 1fr 22px;padding:13px 10px;border-bottom:1px solid #edf1ee}
+.reach-list>div{background:#f5f7f5;color:var(--muted);font-size:13px}
+.reach-list a{text-decoration:none;color:#203933}
+.reach-list a:hover{background:#eef7f1}
+.reach-list a span:last-of-type{display:flex;align-items:center;gap:20px}
+.reach-list i{width:60%;height:7px}
+@media(max-width:900px){.reach-grid{grid-template-columns:1fr}.reach-ring{max-width:110px}}
+@media(max-width:620px){
+.reach .surface,.reach-summary{padding:16px}
+.reach>.reach-tools{flex-direction:column;align-items:stretch;font-size:13px}
+.reach-tools div a{flex:1;text-align:center;padding:6px 2px}
+.reach-list>*{grid-template-columns:1fr 88px 54px;padding:12px 0;gap:5px;font-size:13px}
+.reach-list i,.reach-list svg{display:none}
+.reach h2{font-size:16px}.reach-ring{width:32%}.reach-summary{gap:6%}
 }
 """

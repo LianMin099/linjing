@@ -147,7 +147,7 @@ def pilot_filters(fields):
         'bank_page': positive('bank_page','1'),
 
         'home_page': positive('home_page','1'),
-        'sort': fields.get('sort',['distance'])[0] if fields.get('sort',['distance'])[0] in ('distance','name','farthest') else 'distance',
+        'sort': fields.get('sort',['distance'])[0] if fields.get('sort',['distance'])[0] in (('nearest','farthest') if view=='statistics' else ('distance','name','farthest')) else 'distance',
         'year_min':positive('year_min'), 'year_max':positive('year_max'),
         'price_min':positive('price_min'), 'price_max':positive('price_max'),
         'candidate_page': page if page.isascii() and page.isdigit() and len(page) <= 7 and int(page) > 0 else '1',
@@ -496,25 +496,72 @@ def dashboard(db, hidden, filters, inventory):
     top = ''.join(f'<li>{escape(x["name"])}<b>{x["score"]} 分</b></li>' for x in priority_due_regions(db)[:3])
     return (f'<div class="metrics">{cards}</div><div class="split"><section class="surface"><h2>地点构成</h2>{bars}</section>'
             f'<section class="surface"><div class="row"><h2>核验优先级</h2><a href="/?view=queue">查看队列 →</a></div><ol class="rank">{top}</ol></section></div>'
-            +'<p><a href="/?view=statistics">查看网点和小区价格统计 →</a></p>'+jobs_panel(db,hidden,filters,True))
+            +'<p><a href="/?view=statistics">查看小区网点覆盖统计 →</a></p>'+jobs_panel(db,hidden,filters,True))
 
 
-def statistics_panel(db, communities):
+def statistics_panel(db, communities, filters=None):
+    filters = filters or {}
+    kind = filters.get('kind', 'all')
+    labels = {'all': '银行或 ATM', 'bank': '银行', 'atm': 'ATM'}
+    facilities = list(db.execute("SELECT kind, longitude, latitude FROM places WHERE kind IN ('bank','atm')"))
+    points = [p for p in facilities if kind == 'all' or p['kind'] == kind]
     ranking = []
-    for community in communities:
-        facilities = nearby_banks(db, community['id'], 3000)
-        bank_count = sum(place['kind'] == 'bank' for place in facilities)
-        ranking.append((community['name'], len(facilities), bank_count))
-    ranking.sort(key=lambda row: (-row[1], row[0]))
-    max_facilities = max(1, ranking[0][1])
-    bars = [
-        f'<li><strong>{escape(name)}</strong><meter max="{max_facilities}" value="{total}" '
-        f'aria-label="{escape(name)}周边合计 {total} 处"></meter>'
-        f'<span>银行 {banks} · ATM {total-banks}</span></li>'
-        for name, total, banks in ranking
-    ]
-    remaining = ('<details><summary>查看其余小区</summary><ol class="statistics-bars">'
-                 + ''.join(bars[8:]) + '</ol></details>') if len(bars) > 8 else ''
+    for home in communities:
+        center = (home['longitude'], home['latitude'])
+        distances = sorted(distance_m(center, (p['longitude'], p['latitude'])) for p in points)
+        ranking.append((home, distances[0] if distances else float('inf'),
+                        sum(d <= 3000 for d in distances)))
+    total = len(ranking)
+    if not total:
+        return '<p>尚未收录小区。</p>'
+    coverage = {r: sum(d <= r for _, d, _ in ranking) for r in (500, 1000, 2000, 3000)}
+    hits = coverage[1000]
+    percent = hits * 100 / total
+    tabs = ''.join(
+        f'<a href="/?view=statistics&amp;kind={key}" aria-current="{str(key==kind).lower()}">{label}</a>'
+        for key, label in [('all','全部'), ('bank','银行'), ('atm','ATM')])
+    chart = ''.join(
+        f'<li><span>{r//1000 if r>=1000 else r} {"公里" if r>=1000 else "米"}</span>'
+        f'<i><b style="width:{100*n/total:.3f}%"></b></i><strong>{n} 个</strong></li>'
+        for r,n in coverage.items())
+    nearest = filters.get('sort') == 'nearest'
+    ranking.sort(key=lambda item: (item[1] if nearest else -item[1], item[0]['name']))
+    query = dict(view='statistics', kind=kind, page=filters.get('page','1'),
+                 sort='nearest' if nearest else 'farthest')
+    offset, nav = pager(query, 3000, '', 'page', total, 6, 'breakdown')
+    rows = []
+    for home, distance, count in ranking[offset:offset+6]:
+        proximity = ('范围内未收录' if not count else '共用参考点' if distance == 0 else
+                     f'约 {distance/1000:.2f} 公里' if distance >= 1000 else f'约 {max(1,round(distance))} 米')
+        url = f'/?community={home["id"]}&amp;radius=3000&amp;kind={kind}'
+        rows.append(f'<a href="{url}"><strong>{escape(home["name"])}</strong><span>{proximity}</span>'
+                    f'<span><i><b style="width:{100*count/max(1,len(points)):.3f}%"></b></i>{count} 处</span>'
+                    f'{icon("arrow")}</a>')
+    other = 'farthest' if nearest else 'nearest'
+    action = '较远优先' if nearest else '较近优先'
+    banks = sum(p['kind']=='bank' for p in facilities)
+    scope = {'all': f'{banks} 家银行、{len(facilities)-banks} 台 ATM',
+             'bank': f'{banks} 家银行', 'atm': f'{len(facilities)-banks} 台 ATM'}[kind]
+    panel = f"""
+    <div class="reach">
+      <div class="reach-tools"><span>已收录 {total} 个小区 · {scope}</span>
+      <div role="group" aria-label="网点类型">{tabs}</div></div>
+      <div class="reach-grid">
+        <section class="reach-summary">
+          <div class="reach-ring" style="--share:{percent:.4f}%"><strong>{percent:.0f}%</strong></div>
+          <div><h2>1 公里内有{labels[kind]}</h2>
+          <p><b>{hits}</b> / {total} 个小区</p></div>
+        </section>
+        <section class="surface"><h2>不同半径内有网点的小区数</h2><ul>{chart}</ul></section>
+      </div>
+      <p class="reach-note">按参考坐标计算直线距离，每个半径内同一小区只计一次。仅统计已收录网点，共用参考点不代表实际距离为零。</p>
+      <section class="surface" id="breakdown">
+        <div class="reach-tools"><h2>小区周边 3 公里</h2>
+        <a href="/?view=statistics&amp;kind={kind}&amp;sort={other}#breakdown">{action} ⇅</a></div>
+        <div class="reach-list"><div><span>小区名称</span><span>最近网点距离</span><span>网点数量</span></div>
+        {''.join(rows)}</div>{nav}
+      </section>
+    </div>"""
     prices = [numeric_home_value(community['avg_price'], 'avg_price') for community in communities]
     known_prices = [price for price in prices if price is not None and price > 0]
     price_bars = ''
@@ -525,15 +572,11 @@ def statistics_panel(db, communities):
             count = sum(lower <= value < upper for value in known_prices)
             price_bars += (f'<li><strong>{label}</strong><meter max="{len(known_prices)}" value="{count}" '
                            f'aria-label="{label}元每平方米共 {count} 个小区"></meter><span>{count} 个</span></li>')
-    return (
-        '<div class="split statistics"><section class="surface"><h2>各小区 3 公里内网点数</h2>'
-        '<p>按直线距离统计已收录的银行和 ATM。不同小区可能查到同一个网点。</p>'
-        '<ol class="statistics-bars">' + ''.join(bars[:8]) + '</ol>' + remaining + '</section>'
-        '<section class="surface"><h2>小区均价分布</h2>'
-        f'<p>已有均价资料 {len(known_prices)} 个 · 暂缺 {len(prices)-len(known_prices)} 个</p>'
-        + ('<p>按库内均价资料分组，单位为元/㎡。</p><ul class="statistics-bars">' + price_bars + '</ul>'
-           if price_bars else '<p>有可比的均价资料后显示分布。</p>') + '</section></div>'
-    )
+    if price_bars:
+        panel += ('<section class="surface"><h2>小区均价分布</h2>'
+                  f'<p>统计 {len(prices)} 个小区中有可比均价的 {len(known_prices)} 个，单位为元/㎡。</p>'
+                  f'<ul class="statistics-bars">{price_bars}</ul></section>')
+    return panel
 
 
 def queue_panel(db, hidden, filters):
@@ -674,7 +717,7 @@ def pilot_page(db, token, radius, notice, is_admin, filters, map_config=None):
                       +table(['地点与资料','类型','版本','核验状态','操作'],data)+nav+'</section>'
                       +'<dialog id="verify"><form method="dialog"><button class="plain">关闭 ×</button></form>'+verification_panel+'</dialog>')
     if view == 'statistics':
-        return render(statistics_panel(db, communities))
+        return render(statistics_panel(db, communities, filters))
     if view == 'homes':
         home_rows = [r for r in communities if home_matches(r,filters) and matches(r,filters)]
         batch,home_nav = paginate(home_rows,filters,'home_page')
