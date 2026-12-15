@@ -639,6 +639,77 @@ def facility_feedback_panel(db, hidden, community, is_admin, filters):
             f'<h2>补充与停业反馈 · 待处理 {pending} 条</h2><ol class="records">' + (''.join(items) or '<li>暂无反馈</li>') + '</ol>'+nav+'</section>')
 
 
+def home_directory(db, communities, filters, radius):
+    results = [row for row in communities if home_matches(row, filters) and matches(row, filters)]
+    batch, navigation = paginate(results, filters, 'home_page')
+    checks = latest_verifications(db)
+    query = escape(filters.get('q', ''))
+    fields = [('year_min', '最早建成年份'), ('year_max', '最晚建成年份'),
+              ('price_min', '最低均价（元/㎡）'), ('price_max', '最高均价（元/㎡）')]
+    advanced = any(filters.get(key) for key, _ in fields)
+    inputs = ''.join(
+        f'<label>{label}<input type="number" min="1" max="9999999" name="{key}" '
+        f'value="{escape(filters.get(key, ""))}" placeholder="不限"></label>'
+        for key, label in fields)
+    options = ''.join(
+        f'<option value="{r}"{" selected" if r == radius else ""}>{r//1000 if r>=1000 else r} '
+        f'{"公里" if r>=1000 else "米"}内</option>' for r in RADII)
+    reset = '<a href="/?view=homes">清除筛选</a>' if query or advanced or radius != 3000 else ''
+    entries = []
+    for row in batch:
+        places = nearby_banks(db, row['id'], radius)
+        banks = sum(place['kind'] == 'bank' for place in places)
+        nearest = distance_label(places[0]['distance_m']) if places else '范围内未收录'
+        address = row['address'].split('；坐标')[0]
+        if address in ('', '未知', '未知（待核对）'):
+            address = '深圳市龙岗区 · 详细地址待核实'
+        address = escape(address.replace('深圳市龙岗区', '', 1).strip(' ·') or address)
+        name = escape(row['name'])
+        url = f'/?community={row["id"]}&amp;radius={radius}&amp;kind=all'
+        entries.append(f"""
+        <li class="directory-row">
+          <div class="home-id"><span>{icon('building')}</span>
+            <div><button data-open="home-{row['id']}">{name}</button><p>{address}</p></div>
+          </div>
+          <span class="home-count"><b>{banks}</b> 家<span>银行</span></span>
+          <span class="home-count"><b>{len(places)-banks}</b> 台<span> ATM</span></span>
+          <span class="home-distance"><span>最近网点 </span>{nearest}</span>
+          <div class="home-actions">
+            <button data-open="home-{row['id']}" aria-label="查看{name}资料">小区资料</button>
+            <a href="{url}" aria-label="查看{name}周边的银行和 ATM">看周边 {icon('arrow')}</a>
+          </div>
+          <dialog id="home-{row['id']}" aria-labelledby="home-title-{row['id']}">
+            <form method="dialog"><button class="plain">关闭 ×</button></form>
+            <h2 id="home-title-{row['id']}">{name}</h2><p>{escape(row['address'])}</p>
+            <ul>{place_detail_html(row, COMMUNITY_FIELDS, known_only=True)}</ul>
+            {verification_evidence(checks.get(row['id']))}
+            <a href="{url}">查看周边银行和 ATM {icon('arrow')}</a>
+          </dialog>
+        </li>""")
+    listing = ('<div class="directory-row directory-labels"><span>小区名称与位置</span>'
+               '<span>银行</span><span>ATM</span><span>最近网点</span><span>操作</span></div>'
+               '<ul>' + ''.join(entries) + '</ul>') if entries else (
+               '<div class="home-empty"><h3>没有找到符合条件的小区</h3>'
+               '<p>试试更短的名称，或清除筛选条件。</p><a href="/?view=homes">查看全部小区</a></div>')
+    return f"""
+    <div class="directory">
+      <form class="directory-search" action="/" role="search">
+        <input type="hidden" name="view" value="homes">
+        <label>{icon('search')}<input type="search" name="q" aria-label="小区名称" value="{query}"
+            maxlength="60" placeholder="输入小区名称，如中海康城"></label>
+        <select aria-label="周边范围" name="radius">{options}</select>
+        <button>搜索小区</button>
+        <details {'open' if advanced else ''}><summary>{icon('tune')} 更多筛选</summary>
+          <div>{inputs}<button>应用筛选</button></div>
+          <small>仅匹配有建成年份或均价资料的小区，缺失值不计为零。</small>
+        </details>
+      </form>
+      <div class="directory-summary"><strong>共 {len(results)} 个小区</strong>{reset}
+        <span>按直线距离统计已收录网点</span></div>
+      <div class="directory-list">{listing}{navigation}</div>
+    </div>"""
+
+
 def pilot_page(db, token, radius, notice, is_admin, filters, map_config=None):
     communities = db.execute("SELECT * FROM places WHERE kind = 'community' ORDER BY name, id").fetchall()
     if not communities:
@@ -736,21 +807,7 @@ def pilot_page(db, token, radius, notice, is_admin, filters, map_config=None):
     if view == 'statistics':
         return render(statistics_panel(db, communities, filters))
     if view == 'homes':
-        home_rows = [r for r in communities if home_matches(r,filters) and matches(r,filters)]
-        batch,home_nav = paginate(home_rows,filters,'home_page')
-        checks = latest_verifications(db)
-        homes = ''.join(f"""<li><div class="row">{icon('grid')}<strong>{escape(row['name'])}</strong></div>
-            <p>{escape(row['address'])}</p><details><summary>查看小区资料</summary><ul>{place_detail_html(row,COMMUNITY_FIELDS,known_only=True)}</ul>
-            {verification_evidence(checks.get(row['id']))}</details>
-            <a href="/?community={row['id']}&amp;radius={radius}&amp;kind={kind}">查询此小区周边 {icon('arrow')}</a></li>""" for row in batch)
-        home_fields=''.join(f'<label>{label}<input type="number" min="1" max="9999999" name="{field}" value="{escape(filters.get(field,""),quote=True)}" placeholder="不限"></label>' for field,label in (('year_min','最早建成年代'),('year_max','最晚建成年代'),('price_min','最低均价（元/㎡）'),('price_max','最高均价（元/㎡）')))
-        return render(f"""<section class="surface"><h2>小区名录 · {len(home_rows)} 个</h2>
-            <form class="home-filters" action="/"><input type="hidden" name="view" value="homes">
-            <input type="hidden" name="radius" value="{radius}"><input type="hidden" name="kind" value="{kind}">
-            <label>小区名称<input name="q" value="{escape(filters.get('q',''))}" maxlength="60" placeholder="输入关键字"></label>
-            {home_fields}<div class="bar"><button>筛选小区</button><a class="plain" href="/?view=homes">重置</a></div></form>
-            <small>数值筛选仅含已有资料的小区。均价仅供参考，未知值不计为零。</small></section>
-            <ol class="homes">{homes or '<li>没有符合条件的小区，请调整筛选。</li>'}</ol>{home_nav}""")
+        return render(home_directory(db, communities, filters, radius))
     nearby_homes = [row for row in communities if row['id'] != community['id'] and distance_m((community['longitude'],community['latitude']),(row['longitude'],row['latitude'])) <= radius]
     rows = [row for row in nearby_banks(db, community['id'], radius) if kind == 'all' or row['kind'] == kind]
     order=filters.get('sort','distance')

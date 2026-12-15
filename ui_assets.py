@@ -6,6 +6,8 @@ from urllib.parse import urlencode
 
 def icon(name):
     paths = {
+        'building':'<path d="M3 21h18M5 21V4a1 1 0 0 1 1-1h8a1 1 0 0 1 1 1v17m0-12h5v12M8 7h1m3 0h.1M8 11h1m3 0h.1M9 21v-5h2v5"/>',
+        'tune':'<path d="M3 7h3m4 0h11M3 17h11m4 0h3"/><circle cx="8" cy="7" r="2"/><circle cx="16" cy="17" r="2"/>',
         'info':'<circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-9v1"/>',
         'menu':'<path d="M3 6h18M3 12h18M3 18h18"/>',
         'layers':'<path d="m3 7 9-5 9 5-9 5zM3 12l9 5 9-5M3 17l9 5 9-5"/>',
@@ -48,6 +50,8 @@ def shell(view, content, notice, signed, hidden, filters):
             params['bank_page']=1
         links.append(f'<a{state} href="/?{escape(urlencode(params))}">{icon(symbol)}{text}</a>')
     title = '网点覆盖统计' if view == 'statistics' else items[view][0]
+    if view == 'homes':
+        title = '查小区周边的银行和 ATM'
     scope = '管理中心' if admin else '校园周边'
     message = f'<div class="notice" role="alert">{escape(notice)}</div>' if notice else ''
     account = (f'<form method="post" action="/logout"><span>管理员</span><button class="plain">退出登录</button>{hidden}</form>'
@@ -609,4 +613,76 @@ button.text-btn:hover{color:#132e23}
 .reach-list i,.reach-list svg{display:none}
 .reach h2{font-size:16px}.reach-ring{width:32%}.reach-summary{gap:6%}
 }
+
+/* Community directory */
+.v-homes main{max-width:1240px;padding-top:36px;gap:20px}
+.v-homes .heading h1{font-size:28px;letter-spacing:0}
+.directory{font-variant-numeric:tabular-nums}
+.v-homes form.directory-search{display:grid;grid-template-columns:minmax(0,1fr) 148px 130px auto;align-items:center;gap:12px;margin:0;position:relative}
+.directory-search>label{display:flex;align-items:center;gap:9px;background:white;border:1px solid #d8e0dc;border-radius:10px;padding:0 16px;color:#5f776b}
+.directory-search>label:focus-within{outline:2px solid var(--blue)}
+.directory-search>label input{border:0;padding:0;height:46px;outline:none;font-size:15px}
+.directory-search>select,.directory-search>button{height:48px;border-radius:10px;font-size:15px}
+.directory-search summary{display:flex;align-items:center;gap:7px;padding:10px;list-style:none;font-weight:600}
+.directory-search summary::-webkit-details-marker{display:none}
+.directory-search details[open]{grid-column:1/-1;padding:12px 18px;background:white;border:1px solid var(--line);border-radius:10px}
+.directory-search:has(details[open]){grid-template-columns:minmax(0,1fr) 148px 130px}
+.directory-search details[open] summary{padding:0 0 10px}
+.directory-search details>div{display:grid;grid-template-columns:repeat(4,minmax(0,1fr)) auto;gap:12px;align-items:end;margin-bottom:8px}
+.directory-summary{display:flex;align-items:center;gap:14px;margin:28px 0 12px}
+.directory-summary strong{font-size:16px}
+.directory-summary span{margin-left:auto;font-size:13px;color:#63726a}
+.directory-list{border-radius:16px;background:white;border:1px solid var(--line);overflow:hidden}
+.directory-list>ul{list-style:none;padding:0}
+.directory-row{display:grid;grid-template-columns:minmax(0,1fr) 9% 9% 15% 172px;align-items:center;gap:12px;padding:17px 24px;border-bottom:1px solid #e9edea}
+.directory-labels{padding-block:12px;background:#edf2ef;color:#52675c;font-size:13px;font-weight:500}
+.directory-labels span:last-child{text-align:center}
+li.directory-row:hover{background:#f8fbf9}
+.home-id,.home-actions,.home-actions a{display:flex;align-items:center;gap:14px}
+.home-id>span{display:grid;place-items:center;width:40px;height:40px;border-radius:11px;background:#eaf4ee;color:#2a6a54;flex:none}
+.home-id .icon{width:22px;height:22px}
+.home-id button,.home-actions button{padding:0;background:transparent;border:none;color:#1b3028;min-height:26px;text-align:left;font-size:16px}
+.home-id button:hover,.home-actions button:hover{color:var(--blue);text-decoration:underline}
+.home-id p{font-size:13px;color:#65736c;margin:3px 0 0}
+.home-count b{font-size:17px;color:#243e34}
+.home-count>span,.home-distance>span{display:none}
+.home-actions{justify-content:flex-end;gap:18px}
+.home-actions button{font-size:14px;color:#52675c;font-weight:500;min-height:38px}
+.home-actions a{gap:6px;background:#eaf4ee;color:#205c4b;padding:8px 12px;border-radius:8px;font-weight:600}
+.home-actions a:hover{background:var(--blue);color:white}
+.home-actions .icon{width:16px}
+.directory-list .list-pager{margin:0;border:0;padding:16px 24px}
+.directory-row dialog form{float:right;margin:0!important}
+.directory-row dialog ul{margin:20px 0}
+.directory-row dialog>a{display:inline-flex;gap:8px;align-items:center;margin-top:16px;font-weight:600}
+.home-empty{text-align:center;padding:44px 16px}
+@media(max-width:860px){
+.v-homes main{padding:22px 16px}
+.v-homes .heading h1{font-size:22px}
+.directory-row{grid-template-columns:minmax(0,1fr) 54px 54px 100px 166px;padding:15px;gap:8px}
+.home-id>span{display:none}
+.directory-search details>div{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+@media(max-width:700px){
+.v-homes .heading small,.directory-labels{display:none}
+.v-homes form.directory-search,.v-homes form.directory-search:has(details[open]){grid-template-columns:1fr auto;gap:10px}
+.directory-search>label{grid-column:1/-1}
+.directory-search>select{grid-column:1;grid-row:2;width:105px;height:40px}
+.directory-search>button{grid-column:2;grid-row:2;height:40px;font-size:14px}
+.directory-search details:not([open]){position:absolute;left:110px;top:58px}
+.directory-search summary{font-size:13px;gap:4px;padding-inline:5px}
+.directory-summary{margin:20px 0 10px;gap:8px;flex-wrap:wrap}
+.directory-summary span{font-size:12px}
+.directory-summary strong{font-size:14px}
+li.directory-row{grid-template-columns:auto auto 1fr;gap:10px 16px;padding:16px}
+.home-id,.home-actions{grid-column:1/-1}
+.home-count,.home-distance{font-size:13px}
+.home-count>span,.home-distance>span{display:inline}
+.home-count b{font-size:15px}
+.home-distance{text-align:right}
+.home-actions{justify-content:space-between}
+.home-actions{gap:8px}
+.directory-list .list-pager{padding:14px 6px}
+}
+@media(max-width:365px){.directory-search summary .icon{display:none}.directory-search>button{padding-inline:9px}}
 """
