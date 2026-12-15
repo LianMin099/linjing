@@ -174,11 +174,11 @@ def create_file_job(db, source_path, interval_minutes=None):
     return result.lastrowid
 
 
-def create_upload_job(db, dataset):
+def create_upload_job(db, dataset, provider=None):
     now = utc_now()
     with db:
         result = db.execute('''INSERT INTO collection_jobs
-            (source_type,status,created_at) VALUES ('upload','pending',?)''', (now,))
+            (source_type,status,created_at,provider) VALUES ('upload','pending',?,?)''', (now, provider))
     run_job(db, result.lastrowid, dataset)
     return result.lastrowid
 
@@ -239,6 +239,7 @@ def run_job(db, job_id, dataset=None):
         if not isinstance(dataset, dict):
             raise ValueError('来源文件不是 JSON 对象。')
         with db:
+            db.execute('BEGIN IMMEDIATE')
             staged = _stage(db, job_id, dataset)
             next_run = (datetime.now(timezone.utc) + timedelta(minutes=job['interval_minutes'])).isoformat(timespec='seconds') if job['interval_minutes'] else None
             db.execute('''UPDATE collection_jobs SET status='success',finished_at=?,candidate_count=?,
@@ -261,10 +262,30 @@ def run_due_jobs(db):
 
 
 def review_candidate(db, candidate_id, accept):
-    candidate = db.execute('SELECT * FROM collection_candidates WHERE id=?', (candidate_id,)).fetchone()
+    candidate = db.execute('''SELECT c.*, j.provider FROM collection_candidates c
+        JOIN collection_jobs j ON j.id=c.job_id WHERE c.id=?''', (candidate_id,)).fetchone()
     if candidate is None or candidate['status'] != 'pending':
         raise ValueError('候选不存在或已经审核。')
     dataset = json.loads(candidate['dataset_json'])
+    if candidate['provider'] == 'longcheng' and accept:
+        item = dataset['places'][0]
+        with db:
+            updated = db.execute('''UPDATE collection_candidates SET status='accepted', reviewed_at=?
+                WHERE id=? AND status='pending' AND dataset_json=?''',
+                (utc_now(), candidate_id, candidate['dataset_json']))
+            if updated.rowcount != 1:
+                raise ValueError('候选已审核或内容有变化，请刷新后重试。')
+            updated = db.execute('''UPDATE places SET administrative_community=?,
+                version=version+1,updated_at=CURRENT_TIMESTAMP
+                WHERE id=? AND name=? AND version=? AND kind='community' ''',
+                (item['administrative_community'], item['target_place_id'], item['name'], item['target_version']))
+            if updated.rowcount != 1:
+                raise ValueError('小区资料已变化，请重新采集后审核。')
+            db.execute('''INSERT INTO place_changes
+                (place_id,old_version,new_version,source_url,source_id,changed_fields)
+                VALUES (?,?,?,?,?,?)''', (item['target_place_id'], item['target_version'],
+                item['target_version'] + 1, candidate['source_url'], item['source_id'], 'administrative_community'))
+        return
     if accept:
         metadata, rows = validate_dataset(dataset)
         # 来源许可需要审核者在页面确认；程序不能仅凭 URL 自动判定授权。

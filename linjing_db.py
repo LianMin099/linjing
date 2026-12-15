@@ -5,7 +5,8 @@ import sqlite3
 
 BANK_FIELDS = {'opening_hours': '营业时间', 'service_type': '服务类型', 'phone': '联系电话'}
 COMMUNITY_FIELDS = {'built_year': '建成年代', 'avg_price': '均价（注明日期和单位）',
-                    'property_fee': '物业费（注明单位）', 'amenity': '周边配套'}
+                    'property_fee': '物业费（注明单位）', 'amenity': '周边配套',
+                    'administrative_community': '所属社区'}
 PLACE_DETAILS = {**BANK_FIELDS, **COMMUNITY_FIELDS}
 
 

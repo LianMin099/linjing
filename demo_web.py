@@ -395,6 +395,8 @@ def collection_panel(db, hidden, filters=None, radius=3000):
     for record,item,snapshot in batch:
         current = db.execute("""SELECT p.* FROM places p JOIN place_imports i ON p.id=i.place_id
             WHERE i.source_url=? AND i.source_id=?""",(record['source_url'],record['source_id'])).fetchone() if has_imports else None
+        if record['provider'] == 'longcheng':
+            current = db.execute('SELECT * FROM places WHERE id=?', (item['target_place_id'],)).fetchone()
         old = ''
         if current:
             old = f'<h3>库内记录 · 版本 {current["version"]}</h3><p>{escape(current["name"])} · {escape(current["address"])}</p>'
@@ -403,9 +405,10 @@ def collection_panel(db, hidden, filters=None, radius=3000):
         origin = escape(item.get('source_url',record['source_url']))
         terms = escape(item.get('permission_url',snapshot['permission_url']))
         name = escape(item['name'])
-        source = 'OpenStreetMap' if record['provider']=='osm' else '文件导入'
+        source = {'osm': 'OpenStreetMap', 'longcheng': '龙城街道办事处'}.get(record['provider'], '文件导入')
         address = escape(item['address'])
         lat,lon = item['latitude'],item['longitude']
+        coordinates_label = '库内 WGS84 参考坐标' if record['provider'] == 'longcheng' else 'WGS84 参考坐标'
         fields = COMMUNITY_FIELDS if item['kind']=='community' else BANK_FIELDS
         extra = ''.join(f'<li>{label}：{escape(str(item[k]))}</li>' for k,label in fields.items() if item.get(k))
         preview = f'https://www.openstreetmap.org/?mlat={lat}&amp;mlon={lon}#map=17/{lat}/{lon}'
@@ -413,7 +416,7 @@ def collection_panel(db, hidden, filters=None, radius=3000):
         <dialog id="candidate-{record['id']}" aria-label="审核{name}"><form method="dialog"><button class="plain">关闭 ×</button></form>
         <h2>{name}</h2><p>{TYPES[item['kind']]} · {source}</p>{old}
         <h3>采集资料</h3><p>地址：{address}</p><ul>{extra}</ul>
-        <p>来源编号 {escape(record['source_id'])}<br>WGS84 参考坐标 {lon:.6f}, {lat:.6f}</p>
+        <p>来源编号 {escape(record['source_id'])}<br>{coordinates_label} {lon:.6f}, {lat:.6f}</p>
         <p><a target="_blank" rel="noreferrer" href="{preview}">在地图核对</a> · <a target="_blank" rel="noreferrer" href="{origin}">查看来源</a> · <a target="_blank" rel="noreferrer" href="{terms}">使用许可</a></p>
         <form method="post" action="/candidate">{hidden}<input type="hidden" name="candidate_id" value="{record['id']}">
         <label><input type="checkbox" name="permission_confirmed" value="yes" required> 已确认地点信息、来源及保存许可</label>
@@ -442,6 +445,8 @@ def jobs_panel(db, hidden, filters, overview=False):
     for job in batch:
         osm = job['provider']=='osm'
         area = escape(job['area'] or '校园全域') if osm else ('本机文件' if job['source_type']=='local_json' else '上传文件')
+        if job['provider'] == 'longcheng':
+            area = '龙城街道社区名录'
         status = job['status']
         label = state[status]
         if '504' in (job['error'] or ''):
