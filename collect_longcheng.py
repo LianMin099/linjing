@@ -12,7 +12,7 @@ import sqlite3
 import subprocess
 from urllib.request import Request, urlopen
 
-from collection_jobs import create_upload_job, ensure_tables, utc_now
+from collection_jobs import COMMUNITY_NOTICE_SOURCES, create_upload_job, ensure_tables, utc_now
 from import_places import coordinates, distance_m
 from linjing_db import connect
 
@@ -44,56 +44,64 @@ def affiliations(page):
     return {name: next(iter(groups)) for name, groups in result.items() if len(groups) == 1}
 
 
-def fetch_directory():
+def fetch_public_document(url, max_response):
     user_agent = 'LinjingStudentPilot/1.0 (https://github.com/LianMin099/linjing)'
     if os.name == 'nt':
         # Use Windows TLS for the older Python installation on the project machine.
         curl = Path(os.environ.get('SystemRoot', r'C:\Windows')) / 'System32' / 'curl.exe'
         result = subprocess.run(
             [str(curl), '--fail', '--silent', '--max-time', '40', '--max-filesize',
-             str(MAX_RESPONSE), '--user-agent', user_agent, SOURCE],
+             str(max_response), '--user-agent', user_agent, url],
             stdout=subprocess.PIPE,
         )
         if result.returncode:
-            raise ValueError('社区名录下载失败（curl 退出代码 {}）。'.format(result.returncode))
+            raise ValueError('公开资料下载失败（curl 退出代码 {}）。'.format(result.returncode))
         data = result.stdout
     else:
-        request = Request(SOURCE, headers={'User-Agent': user_agent})
+        request = Request(url, headers={'User-Agent': user_agent})
         with urlopen(request, timeout=40) as response:
-            data = response.read(MAX_RESPONSE + 1)
-    if len(data) > MAX_RESPONSE:
-        raise ValueError('社区名录响应超过 256 KiB。')
+            data = response.read(max_response + 1)
+    if len(data) > max_response:
+        raise ValueError('公开资料响应超过 {} KiB。'.format(max_response // 1024))
     return data
 
 
-def stage_directory(db, data):
-    directory = affiliations(data.decode('utf-8-sig'))
+def fetch_directory():
+    return fetch_public_document(SOURCE, MAX_RESPONSE)
+
+
+def stage_community_notice(db, provider, source_url, values):
+    field = COMMUNITY_NOTICE_SOURCES[provider][0]
     school = json.loads((ROOT / 'samples/pilot_osm.json').read_text(encoding='utf-8'))['school']
     places = db.execute("SELECT * FROM places WHERE kind='community' ORDER BY id").fetchall()
     name_counts = Counter(place['name'] for place in places)
     candidates = []
     for place in places:
         name = place['name']
-        affiliation = directory.get(name)
-        if not affiliation or name_counts[name] != 1 or affiliation == place['administrative_community']:
+        value = values.get(name)
+        if not value or name_counts[name] != 1 or value == place[field]:
             continue
         if distance_m(coordinates(school), coordinates(dict(place))) > 3000:
             continue
         candidates.append(dict(
             source_id=name, kind='community', name=name, address=place['address'],
             longitude=place['longitude'], latitude=place['latitude'],
-            administrative_community=affiliation, collected_at=utc_now(),
+            collected_at=utc_now(), **{field: value},
             target_place_id=place['id'], target_version=place['version'],
         ))
     if not candidates:
         return 0
-    dataset = dict(source_url=SOURCE, permission_url=PERMISSION, coordinate_system='WGS84',
+    dataset = dict(source_url=source_url, permission_url=PERMISSION, coordinate_system='WGS84',
                    school=school, places=candidates)
-    job = create_upload_job(db, dataset, provider='longcheng')
+    job = create_upload_job(db, dataset, provider=provider)
     record = db.execute('SELECT status,candidate_count,error FROM collection_jobs WHERE id=?', (job,)).fetchone()
     if record['status'] != 'success':
         raise ValueError(record['error'] or '候选生成失败。')
     return record['candidate_count']
+
+
+def stage_directory(db, data):
+    return stage_community_notice(db, 'longcheng', SOURCE, affiliations(data.decode('utf-8-sig')))
 
 
 def main():

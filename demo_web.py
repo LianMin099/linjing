@@ -22,7 +22,7 @@ from live_map import map_widget, proxy_response
 from ui_assets import icon, shell, PUBLIC, ADMIN
 from datetime import datetime, timedelta, timezone
 from demo_workflow import seed_demo
-from collection_jobs import (create_file_job, create_upload_job, ensure_tables,
+from collection_jobs import (COMMUNITY_NOTICE_SOURCES, create_file_job, create_upload_job, ensure_tables,
                              review_candidate, run_due_jobs, run_job, enqueue_osm,
                              recover_osm, claim_osm, finish_osm, priority_due_regions, enqueue_priority_osm, schedule_due_osm)
 from linjing_db import (connect, ensure_verification_table, ensure_query_interest_table,
@@ -395,7 +395,8 @@ def collection_panel(db, hidden, filters=None, radius=3000):
     for record,item,snapshot in batch:
         current = db.execute("""SELECT p.* FROM places p JOIN place_imports i ON p.id=i.place_id
             WHERE i.source_url=? AND i.source_id=?""",(record['source_url'],record['source_id'])).fetchone() if has_imports else None
-        if record['provider'] == 'longcheng':
+        notice_source = COMMUNITY_NOTICE_SOURCES.get(record['provider'])
+        if notice_source:
             current = db.execute('SELECT * FROM places WHERE id=?', (item['target_place_id'],)).fetchone()
         old = ''
         if current:
@@ -405,10 +406,10 @@ def collection_panel(db, hidden, filters=None, radius=3000):
         origin = escape(item.get('source_url',record['source_url']))
         terms = escape(item.get('permission_url',snapshot['permission_url']))
         name = escape(item['name'])
-        source = {'osm': 'OpenStreetMap', 'longcheng': '龙城街道办事处'}.get(record['provider'], '文件导入')
+        source = notice_source[1] if notice_source else ('OpenStreetMap' if record['provider']=='osm' else '文件导入')
         address = escape(item['address'])
         lat,lon = item['latitude'],item['longitude']
-        coordinates_label = '库内 WGS84 参考坐标' if record['provider'] == 'longcheng' else 'WGS84 参考坐标'
+        coordinates_label = '库内 WGS84 参考坐标' if notice_source else 'WGS84 参考坐标'
         fields = COMMUNITY_FIELDS if item['kind']=='community' else BANK_FIELDS
         extra = ''.join(f'<li>{label}：{escape(str(item[k]))}</li>' for k,label in fields.items() if item.get(k))
         preview = f'https://www.openstreetmap.org/?mlat={lat}&amp;mlon={lon}#map=17/{lat}/{lon}'
@@ -445,8 +446,8 @@ def jobs_panel(db, hidden, filters, overview=False):
     for job in batch:
         osm = job['provider']=='osm'
         area = escape(job['area'] or '校园全域') if osm else ('本机文件' if job['source_type']=='local_json' else '上传文件')
-        if job['provider'] == 'longcheng':
-            area = '龙城街道社区名录'
+        if job['provider'] in COMMUNITY_NOTICE_SOURCES:
+            area = COMMUNITY_NOTICE_SOURCES[job['provider']][1]
         status = job['status']
         label = state[status]
         if '504' in (job['error'] or ''):

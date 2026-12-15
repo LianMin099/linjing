@@ -8,6 +8,11 @@ from import_places import import_dataset, validate_dataset
 
 
 MAX_BYTES = 65536
+COMMUNITY_NOTICE_SOURCES = {
+    'longcheng': ('administrative_community', '龙城街道办事处'),
+    'longgang_education': ('primary_school_notice', '龙岗区教育局'),
+    'shenzhen_green_property': ('green_property_rating', '深圳市住房和建设局'),
+}
 
 
 def utc_now():
@@ -267,7 +272,8 @@ def review_candidate(db, candidate_id, accept):
     if candidate is None or candidate['status'] != 'pending':
         raise ValueError('候选不存在或已经审核。')
     dataset = json.loads(candidate['dataset_json'])
-    if candidate['provider'] == 'longcheng' and accept:
+    if candidate['provider'] in COMMUNITY_NOTICE_SOURCES and accept:
+        field = COMMUNITY_NOTICE_SOURCES[candidate['provider']][0]
         item = dataset['places'][0]
         with db:
             updated = db.execute('''UPDATE collection_candidates SET status='accepted', reviewed_at=?
@@ -275,16 +281,16 @@ def review_candidate(db, candidate_id, accept):
                 (utc_now(), candidate_id, candidate['dataset_json']))
             if updated.rowcount != 1:
                 raise ValueError('候选已审核或内容有变化，请刷新后重试。')
-            updated = db.execute('''UPDATE places SET administrative_community=?,
+            updated = db.execute('''UPDATE places SET {}=?,
                 version=version+1,updated_at=CURRENT_TIMESTAMP
-                WHERE id=? AND name=? AND version=? AND kind='community' ''',
-                (item['administrative_community'], item['target_place_id'], item['name'], item['target_version']))
+                WHERE id=? AND name=? AND version=? AND kind='community' '''.format(field),
+                (item[field], item['target_place_id'], item['name'], item['target_version']))
             if updated.rowcount != 1:
                 raise ValueError('小区资料已变化，请重新采集后审核。')
             db.execute('''INSERT INTO place_changes
                 (place_id,old_version,new_version,source_url,source_id,changed_fields)
                 VALUES (?,?,?,?,?,?)''', (item['target_place_id'], item['target_version'],
-                item['target_version'] + 1, candidate['source_url'], item['source_id'], 'administrative_community'))
+                item['target_version'] + 1, candidate['source_url'], item['source_id'], field))
         return
     if accept:
         metadata, rows = validate_dataset(dataset)
