@@ -1,6 +1,9 @@
 """邻境的数据存储与纠错逻辑，使用 Python 自带的 SQLite。"""
 import math
+import re
 import sqlite3
+import unicodedata
+from difflib import SequenceMatcher
 
 
 BANK_FIELDS = {'opening_hours': '营业时间', 'service_type': '服务类型', 'phone': '联系电话'}
@@ -222,6 +225,38 @@ def nearby_banks(db, community_id, radius_m):
     return sorted(matches, key=lambda place: (place['distance_m'], place['id']))
 
 
+def address_key(value):
+    """Normalize typography and the common Shenzhen administrative prefix."""
+    text = ''.join(unicodedata.normalize('NFKC', value or '').casefold().split())
+    if text in ('', '未知', '未知(待核对)', '待核对'):
+        return ''
+    return re.sub(r'^(?:广东省)?(?:深圳市)?(?:龙岗区)?', '', text)
+
+
+def possible_place_matches(candidate, records, current_id=None):
+    """Find nearby, same-category records for human review."""
+    def name_key(value):
+        return ''.join(ch for ch in unicodedata.normalize('NFKC', value).casefold() if ch.isalnum())
+
+    name = name_key(candidate['name'])
+    if not name:
+        return []
+    address = address_key(candidate['address'])
+    point = (candidate['longitude'], candidate['latitude'])
+    matches = []
+    for place in records:
+        if place['id'] == current_id or place['kind'] != candidate['kind']:
+            continue
+        meters = distance_m(point, (place['longitude'], place['latitude']))
+        if meters > 150:
+            continue
+        similarity = SequenceMatcher(None, name, name_key(place['name']), autojunk=False).ratio()
+        same_address = bool(address and address == address_key(place['address']))
+        if similarity >= .78 or (same_address and similarity >= .55):
+            matches.append((place, round(meters), similarity, same_address))
+    return sorted(matches, key=lambda match: (-match[3], -match[2], match[1], match[0]['id']))[:3]
+
+
 def nearby_communities(db, bank_id, radius_m):
     """按同一 WGS84 坐标系求银行或 ATM 周边的小区。"""
     if not math.isfinite(radius_m) or radius_m <= 0:
@@ -244,15 +279,24 @@ def submit_address_correction(db, place_id, new_address, reason):
     address, reason = new_address.strip(), reason.strip()
     if not address or not reason:
         raise ValueError('请填写新地址和纠错依据')
+    normalized = address_key(address)
+    if not normalized:
+        raise ValueError('请填写可核对的地址。')
     with db:
+        if not db.in_transaction:
+            db.execute('BEGIN IMMEDIATE')
+        place = db.execute('SELECT address FROM places WHERE id=?', (place_id,)).fetchone()
+        if not place:
+            raise ValueError('地点不存在，未提交纠错。')
+        if normalized == address_key(place['address']):
+            raise ValueError('建议地址和当前地址相同，未生成待审核记录。请填写有改动的地址。')
+        pending = db.execute("SELECT proposed_address FROM corrections WHERE place_id=? AND status='pending'", (place_id,))
+        if any(address_key(row['proposed_address']) == normalized for row in pending):
+            raise ValueError('相同地址已有待审核建议，请等待处理。')
         result = db.execute('''
             INSERT INTO corrections (place_id, base_version, old_address, proposed_address, reason)
-            SELECT id, version, address, ?, ? FROM places WHERE id = ? AND address <> ?
-        ''', (address, reason, place_id, address))
-        if result.rowcount != 1:
-            if db.execute('SELECT 1 FROM places WHERE id = ?', (place_id,)).fetchone() is None:
-                raise ValueError('地点不存在，未提交纠错。')
-            raise ValueError('建议地址和当前地址相同，未生成待审核记录。请填写有改动的地址。')
+            SELECT id, version, address, ?, ? FROM places WHERE id = ?
+        ''', (address, reason, place_id))
         return result.lastrowid
 
 

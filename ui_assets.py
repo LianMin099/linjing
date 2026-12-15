@@ -26,7 +26,7 @@ def icon(name):
 
 
 PUBLIC = {'explore':('探索周边','compass'), 'homes':('小区资料','grid'),
-          'feedback':('纠错与反馈','chat'), 'signin':('管理员登录','shield')}
+          'statistics':('统计','rank'), 'feedback':('纠错与反馈','chat'), 'signin':('管理员登录','shield')}
 ADMIN = {'dashboard':('工作台','grid'),'places':('地点管理','pin'),'jobs':('数据采集','layers'),
          'candidates':('候选审核','shield'),'reviews':('纠错审核','edit'),
          'inbox':('用户反馈','chat'),'queue':('核验队列','rank')}
@@ -257,6 +257,10 @@ td summary{color:var(--navy);font-weight:600}
 .bar-row,.rank li{display:flex;align-items:center;justify-content:space-between;gap:16px;min-height:39px}
 .bar-row meter{flex:1;height:14px}
 .bar-row{display:grid;grid-template-columns:70px 1fr 24px}.bar-row meter{width:100%}.bar-row b{text-align:right}
+.statistics-bars{padding:0;list-style:none;display:grid;gap:12px;margin:16px 0}
+.statistics-bars li{display:grid;grid-template-columns:minmax(0,1fr) minmax(68px,.8fr) auto;gap:8px;align-items:center}
+.statistics-bars strong{overflow-wrap:anywhere}.statistics-bars meter{width:100%}
+.statistics-bars span{font-size:.8rem;color:var(--muted);text-align:right}
 meter::-webkit-meter-bar{background:#edf2f8;border:0}
 meter::-webkit-meter-optimum-value{background:var(--blue);border-radius:5px}
 .bar-row:nth-child(3) meter::-webkit-meter-optimum-value{background:#0d9488}

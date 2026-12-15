@@ -29,7 +29,8 @@ from linjing_db import (connect, ensure_verification_table, ensure_query_interes
                         latest_verifications, nearby_banks, nearby_communities, priority_queue,
                         record_query_interest, record_verification, review_correction,
                         submit_address_correction, ensure_place_details, BANK_FIELDS, COMMUNITY_FIELDS,
-                        ensure_feedback_table, submit_facility_feedback, resolve_facility_feedback, distance_m)
+                        ensure_feedback_table, submit_facility_feedback, resolve_facility_feedback, distance_m,
+                        possible_place_matches)
 
 
 RADII = (100, 300, 1000, 3000)
@@ -394,6 +395,7 @@ def collection_panel(db, hidden, filters=None, radius=3000):
     batch, nav = paginate(rows, filters, 'candidate_page')
     output = []
     has_imports = db.execute("SELECT 1 FROM sqlite_master WHERE name='place_imports'").fetchone()
+    known_places = db.execute('SELECT id,kind,name,address,longitude,latitude FROM places').fetchall()
     for record,item,snapshot in batch:
         current = db.execute("""SELECT p.* FROM places p JOIN place_imports i ON p.id=i.place_id
             WHERE i.source_url=? AND i.source_id=?""",(record['source_url'],record['source_id'])).fetchone() if has_imports else None
@@ -414,10 +416,17 @@ def collection_panel(db, hidden, filters=None, radius=3000):
         coordinates_label = '库内 WGS84 参考坐标' if notice_source else 'WGS84 参考坐标'
         fields = COMMUNITY_FIELDS if item['kind']=='community' else BANK_FIELDS
         extra = ''.join(f'<li>{label}：{escape(str(item[k]))}</li>' for k,label in fields.items() if item.get(k))
+        duplicates = [] if notice_source or current else possible_place_matches(item, known_places)
+        duplicate_details = ''
+        if duplicates:
+            suggestions = ''.join(
+                f'<li>{escape(place["name"])} · {escape(place["address"])} · 相距约 {meters} 米'
+                f'{ " · 地址一致" if same else ""}</li>' for place, meters, _, same in duplicates)
+            duplicate_details = f'<h3>疑似重复</h3><ul>{suggestions}</ul><p>请核对是否是同一地点。</p>'
         preview = f'https://www.openstreetmap.org/?mlat={lat}&amp;mlon={lon}#map=17/{lat}/{lon}'
         action = f"""<button class="light" data-open="candidate-{record['id']}">查看详情</button>
         <dialog id="candidate-{record['id']}" aria-label="审核{name}"><form method="dialog"><button class="plain">关闭 ×</button></form>
-        <h2>{name}</h2><p>{TYPES[item['kind']]} · {source}</p>{old}
+        <h2>{name}</h2><p>{TYPES[item['kind']]} · {source}</p>{old}{duplicate_details}
         <h3>采集资料</h3><p>地址：{address}</p><ul>{extra}</ul>
         <p>来源编号 {escape(record['source_id'])}<br>{coordinates_label} {lon:.6f}, {lat:.6f}</p>
         <p><a target="_blank" rel="noreferrer" href="{preview}">在地图核对</a> · <a target="_blank" rel="noreferrer" href="{origin}">查看来源</a> · <a target="_blank" rel="noreferrer" href="{terms}">使用许可</a></p>
@@ -425,7 +434,8 @@ def collection_panel(db, hidden, filters=None, radius=3000):
         <label><input type="checkbox" name="permission_confirmed" value="yes" required> 已确认地点信息、来源及保存许可</label>
         <button name="decision" value="accept">{"确认更新" if current else "确认入库"}</button>
         <button formnovalidate name="decision" value="reject">驳回</button></form></dialog>"""
-        output.append((f'<strong>{name}</strong>',TYPES[item['kind']],source,'已有记录' if current else '待入库',action))
+        comparison = '已有记录' if current else ('疑似重复' if duplicates else '待入库')
+        output.append((f'<strong>{name}</strong>',TYPES[item['kind']],source,comparison,action))
     return (f'<section class="surface"><h2>待审核共 {len(rows)} 条</h2>'+search_bar(filters)
             + table(['地点名称','类型','来源','比对结果','审核'],output)+nav+'</section>')
 
@@ -486,7 +496,44 @@ def dashboard(db, hidden, filters, inventory):
     top = ''.join(f'<li>{escape(x["name"])}<b>{x["score"]} 分</b></li>' for x in priority_due_regions(db)[:3])
     return (f'<div class="metrics">{cards}</div><div class="split"><section class="surface"><h2>地点构成</h2>{bars}</section>'
             f'<section class="surface"><div class="row"><h2>核验优先级</h2><a href="/?view=queue">查看队列 →</a></div><ol class="rank">{top}</ol></section></div>'
-            +jobs_panel(db,hidden,filters,True))
+            +'<p><a href="/?view=statistics">查看网点和小区价格统计 →</a></p>'+jobs_panel(db,hidden,filters,True))
+
+
+def statistics_panel(db, communities):
+    ranking = []
+    for community in communities:
+        facilities = nearby_banks(db, community['id'], 3000)
+        bank_count = sum(place['kind'] == 'bank' for place in facilities)
+        ranking.append((community['name'], len(facilities), bank_count))
+    ranking.sort(key=lambda row: (-row[1], row[0]))
+    max_facilities = max(1, ranking[0][1])
+    bars = [
+        f'<li><strong>{escape(name)}</strong><meter max="{max_facilities}" value="{total}" '
+        f'aria-label="{escape(name)}周边合计 {total} 处"></meter>'
+        f'<span>银行 {banks} · ATM {total-banks}</span></li>'
+        for name, total, banks in ranking
+    ]
+    remaining = ('<details><summary>查看其余小区</summary><ol class="statistics-bars">'
+                 + ''.join(bars[8:]) + '</ol></details>') if len(bars) > 8 else ''
+    prices = [numeric_home_value(community['avg_price'], 'avg_price') for community in communities]
+    known_prices = [price for price in prices if price is not None and price > 0]
+    price_bars = ''
+    if known_prices:
+        bands = [('低于 3 万', 0, 30000), ('3 万至不足 5 万', 30000, 50000),
+                 ('5 万至不足 7 万', 50000, 70000), ('7 万及以上', 70000, float('inf'))]
+        for label, lower, upper in bands:
+            count = sum(lower <= value < upper for value in known_prices)
+            price_bars += (f'<li><strong>{label}</strong><meter max="{len(known_prices)}" value="{count}" '
+                           f'aria-label="{label}元每平方米共 {count} 个小区"></meter><span>{count} 个</span></li>')
+    return (
+        '<div class="split statistics"><section class="surface"><h2>各小区 3 公里内网点数</h2>'
+        '<p>按直线距离统计已收录的银行和 ATM。不同小区可能查到同一个网点。</p>'
+        '<ol class="statistics-bars">' + ''.join(bars[:8]) + '</ol>' + remaining + '</section>'
+        '<section class="surface"><h2>小区均价分布</h2>'
+        f'<p>已有均价资料 {len(known_prices)} 个 · 暂缺 {len(prices)-len(known_prices)} 个</p>'
+        + ('<p>按库内均价资料分组，单位为元/㎡。</p><ul class="statistics-bars">' + price_bars + '</ul>'
+           if price_bars else '<p>有可比的均价资料后显示分布。</p>') + '</section></div>'
+    )
 
 
 def queue_panel(db, hidden, filters):
@@ -626,6 +673,8 @@ def pilot_page(db, token, radius, notice, is_admin, filters, map_config=None):
         return render(f'<section class="surface"><h2>收录地点 · {len(matches_list)}</h2>'+search_bar(filters)
                       +table(['地点与资料','类型','版本','核验状态','操作'],data)+nav+'</section>'
                       +'<dialog id="verify"><form method="dialog"><button class="plain">关闭 ×</button></form>'+verification_panel+'</dialog>')
+    if view == 'statistics':
+        return render(statistics_panel(db, communities))
     if view == 'homes':
         home_rows = [r for r in communities if home_matches(r,filters) and matches(r,filters)]
         batch,home_nav = paginate(home_rows,filters,'home_page')
