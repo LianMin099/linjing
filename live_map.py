@@ -70,10 +70,10 @@ def map_widget(community, rows, radius, config, fallback, school=None, nearby_ho
 </div>
 <div id="amap-live-search" hidden>
 
-<p>搜索学校周边 3 公里内的地点</p>
-<button type="button" data-amap-search="银行">查银行</button>
-<button type="button" data-amap-search="住宅小区">查小区</button>
-<button type="button" id="amap-search-clear">清除</button>
+<div class="live-scope"><span>''' + icon('pin') + ''' 学校周边 3 公里</span>
+<button type="button" id="amap-search-clear">清除结果</button></div>
+<button type="button" data-amap-search="银行" aria-pressed="false">''' + icon('bank') + ''' 银行</button>
+<button type="button" data-amap-search="住宅小区" aria-pressed="false">''' + icon('grid') + ''' 小区</button>
 <p id="amap-search-status" role="status"></p>
 <div id="amap-search-results"></div>
 </div>
@@ -342,7 +342,10 @@ def map_widget(community, rows, radius, config, fallback, school=None, nearby_ho
         async function search(keyword, page) {
           const thisRequest = ++requestId;
           liveResults.setAttribute('aria-busy','true');
-          searchButtons.forEach(button => { button.disabled = true; });
+          searchButtons.forEach(button => {
+            button.disabled = true;
+            button.setAttribute('aria-pressed',button.dataset.amapSearch === keyword);
+          });
           prevPage.disabled = true; nextPage.disabled = true;
           info.close(); clearResults(); pager.hidden=true; liveCount.textContent='';
           markers.forEach(marker=>marker.hide());
@@ -424,6 +427,7 @@ def map_widget(community, rows, radius, config, fallback, school=None, nearby_ho
         nextPage.onclick = () => { if (currentPage < totalPages) search(activeKeyword, currentPage + 1); };
         document.getElementById('amap-search-clear').onclick = () => {
           ++requestId;
+          searchButtons.forEach(button => button.setAttribute('aria-pressed',false));
           liveResults.removeAttribute('aria-busy');
           clearResults();
           info.close(); liveCount.textContent='';

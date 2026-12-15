@@ -516,14 +516,11 @@ def facility_feedback_panel(db, hidden, community, is_admin, filters):
             elif row['resolution']:
                 item += f'<p>处理结论：{escape(row["resolution"])}</p>'
         items.append(item + '</li>')
-    intro = '' if is_admin else (
-            f'<p>当前小区：{escape(community["name"])}。找不到网点？提交地点名称或位置线索；请勿填写个人联系方式。管理员核实前不新增或下架地点。</p>'
-            f'<form method="post" action="/facility-feedback">{hidden}'
-            '<input type="hidden" name="feedback_kind" value="missing">'
-            '<label>缺少的银行或 ATM<textarea name="description" maxlength="200" required placeholder="网点名称、道路或附近地标"></textarea></label>'
-            '<button>提交新增网点线索</button></form>'
-    )
-    return ('<section class="surface" id="facility-feedback">'+intro+
+    if not is_admin:
+        contents = '<ol class="records">' + ''.join(items) + '</ol>' if items else '<p>暂无补充或停业反馈</p>'
+        return (f'<section class="surface activity"><h2>{icon("chat")} 网点补充与停业</h2>'
+                f'<p>待处理 {pending} 条</p>{contents}{nav}</section>')
+    return ('<section class="surface" id="facility-feedback">'+
             f'<h2>补充与停业反馈 · 待处理 {pending} 条</h2><ol class="records">' + (''.join(items) or '<li>暂无反馈</li>') + '</ol>'+nav+'</section>')
 
 
@@ -580,11 +577,22 @@ def pilot_page(db, token, radius, notice, is_admin, filters, map_config=None):
     if view == 'inbox':
         return render(facility_feedback_panel(db,hidden,community,True,filters))
     if view == 'feedback':
-        return render(f"""<section class="surface"><h2>选择反馈区域</h2>
-            <form class="bar" action="/"><input type="hidden" name="view" value="feedback"><select aria-label="所在小区" name="community">{community_options}</select><button>切换小区</button>
-            <a href="/?community={community['id']}&amp;radius={radius}">去网点卡片纠错或报告停业 →</a></form></section>
-            <div class="split">{facility_feedback_panel(db,hidden,community,False,filters)}
-            <section class="surface history"><h2>地址纠错动态</h2>{correction_history(db,hidden,False,filters)}</section></div>""")
+        fields = form_fields(token, radius, {'view':'feedback', 'kind':kind, 'feedback_kind':'missing'})
+        return render(f"""<div class="feedback-layout">
+          <section class="surface compose" id="facility-feedback">
+            <h2>{icon('pin')} 补充银行或 ATM</h2>
+            <form action="/facility-feedback" method="post">{fields}
+              <label>所在小区<select name="community" aria-label="所在小区">{community_options}</select></label>
+              <label>网点线索<textarea name="description" required maxlength="200" placeholder="请填写网点名称和位置，例如路口、楼栋或附近地标"></textarea></label>
+              <div class="clue-meta"><small>请勿填写个人联系方式</small><output>0 / 200</output></div>
+              <div class="row"><small>管理员核实后更新地图</small><button>提交线索 {icon('arrow')}</button></div>
+            </form>
+            <a class="edit-place" href="/?community={community['id']}&amp;radius={radius}">
+              {icon('edit')}<span><strong>纠正地址或报告停业</strong><small>在附近网点中选择「详情」</small></span>{icon('arrow')}
+            </a>
+          </section>
+          <div class="updates">{facility_feedback_panel(db,hidden,community,False,filters)}
+          <section class="surface activity history"><h2>{icon('edit')} 地址纠错</h2>{correction_history(db,hidden,False,filters)}</section></div></div>""")
     if view == 'places':
         place_options = ''.join(
             f'<option value="{p["id"]}">{escape(p["name"])} · 版本 {p["version"]}</option>'
