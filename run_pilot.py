@@ -7,7 +7,7 @@ from pathlib import Path
 import sqlite3
 
 from demo_web import start_server
-from import_places import import_dataset, validate_dataset
+from import_places import import_dataset, source_link, validate_dataset
 from linjing_db import BANK_FIELDS, connect, record_verification
 
 
@@ -72,6 +72,42 @@ def seed_reviewed_expansion(db, root):
     return added
 
 
+def seed_reviewed_addresses(db, root):
+    """Fill the reviewed pilot's missing location descriptions from published evidence."""
+    addresses = json.loads((root / 'samples/finals_community_addresses.json').read_text(encoding='utf-8'))
+    updated = 0
+    with db:
+        db.execute('BEGIN IMMEDIATE')
+        for entry in addresses:
+            evidence_url = source_link(entry, 'evidence_url')
+            place = db.execute("""
+                SELECT p.* FROM places p JOIN place_imports i ON i.place_id=p.id
+                WHERE i.source_url='https://www.openstreetmap.org/' AND i.source_id=?
+                AND p.kind='community' AND p.name=?
+                AND (p.address IN ('未知', '未知（待核对）')
+                     OR (p.name='恒大城市之光' AND p.address='龙岗大道'))
+                AND NOT EXISTS (SELECT 1 FROM corrections
+                    WHERE place_id=p.id AND status IN ('pending','approved'))
+                """, (entry['source_id'], entry['name'])).fetchone()
+            if place is None:
+                continue
+            address = entry['address']
+            if entry['level'] != '门牌':
+                address = '{} · {}'.format(entry['level'], address)
+            db.execute("""UPDATE places SET address=?,version=version+1,updated_at=CURRENT_TIMESTAMP
+                WHERE id=?""", (address, place['id']))
+            version = place['version'] + 1
+            db.execute("""INSERT INTO place_changes
+                (place_id,old_version,new_version,source_url,source_id,changed_fields)
+                VALUES (?,?,?,?,?,'address')""",
+                (place['id'], place['version'], version, evidence_url, entry['source_id']))
+            db.execute("""INSERT INTO place_verifications
+                (place_id,place_version,result,evidence_url,note) VALUES (?,?, 'source_checked',?,?)""",
+                (place['id'], version, evidence_url, '公开资料核对范围为{}，地图位置仍使用试点参考点。'.format(entry['level'])))
+            updated += 1
+    return updated
+
+
 def main():
     root = Path(__file__).resolve().parent
     parser = argparse.ArgumentParser(description='Initialize and run the Linjing local pilot.')
@@ -99,6 +135,7 @@ def main():
             added = import_dataset(db, metadata, rows, seed_only=True)
             if args.reviewed_expansion:
                 expanded = seed_reviewed_expansion(db, root)
+                seed_reviewed_addresses(db, root)
             else:
                 expanded = None
         print('Samples: {} added, {} already present.'.format(added, len(rows) - added), flush=True)

@@ -319,9 +319,11 @@ def verification_state(place, check):
     return '未核验'
 
 
-def place_detail_html(place, fields):
-    return ''.join(f'<li>{escape(label)}：{escape(place[key] or "未知")}</li>'
-                   for key, label in fields.items())
+def place_detail_html(place, fields, known_only=False):
+    details = ''.join(f'<li>{escape(label)}：{escape(place[key] or "未知")}</li>'
+                      for key, label in fields.items()
+                      if not known_only or place[key] not in (None, '', '未知', '未知（待核对）'))
+    return details or '<li>暂无可展示的扩展资料</li>'
 
 
 def distance_label(meters):
@@ -627,8 +629,10 @@ def pilot_page(db, token, radius, notice, is_admin, filters, map_config=None):
     if view == 'homes':
         home_rows = [r for r in communities if home_matches(r,filters) and matches(r,filters)]
         batch,home_nav = paginate(home_rows,filters,'home_page')
+        checks = latest_verifications(db)
         homes = ''.join(f"""<li><div class="row">{icon('grid')}<strong>{escape(row['name'])}</strong></div>
-            <p>{escape(row['address'])}</p><details><summary>查看小区资料</summary><ul>{place_detail_html(row,COMMUNITY_FIELDS)}</ul></details>
+            <p>{escape(row['address'])}</p><details><summary>查看小区资料</summary><ul>{place_detail_html(row,COMMUNITY_FIELDS,known_only=True)}</ul>
+            {verification_evidence(checks.get(row['id']))}</details>
             <a href="/?community={row['id']}&amp;radius={radius}&amp;kind={kind}">查询此小区周边 {icon('arrow')}</a></li>""" for row in batch)
         home_fields=''.join(f'<label>{label}<input type="number" min="1" max="9999999" name="{field}" value="{escape(filters.get(field,""),quote=True)}" placeholder="不限"></label>' for field,label in (('year_min','最早建成年代'),('year_max','最晚建成年代'),('price_min','最低均价（元/㎡）'),('price_max','最高均价（元/㎡）')))
         return render(f"""<section class="surface"><h2>小区名录 · {len(home_rows)} 个</h2>
