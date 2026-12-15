@@ -4,7 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from html import escape
 from http.cookies import CookieError, SimpleCookie
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import json
 import math
@@ -13,6 +13,7 @@ import re
 import time
 import secrets
 from socketserver import TCPServer
+from threading import BoundedSemaphore, Lock
 import sqlite3
 from urllib.parse import parse_qs, urlencode, urlsplit
 import webbrowser
@@ -140,6 +141,7 @@ def pilot_filters(fields):
     return {
         'view':view if view in PUBLIC or view in ADMIN else 'explore',
         'page':positive('page','1'),
+        'job_id':positive('job_id') if view=='candidates' else '',
         'q':fields.get('q',[''])[0].strip()[:60],
         'category':category if category in ('bank','atm','community') else '',
         'job_state':fields.get('job_state',[''])[0] if fields.get('job_state',[''])[0] in ('pending','running','success','failed') else '',
@@ -229,7 +231,9 @@ TYPES = {'community':'小区','bank':'银行网点','atm':'ATM'}
 def search_bar(filters):
     options = ''.join(f'<option value="{k}"{" selected" if filters.get("category")==k else ""}>{v}</option>' for k,v in TYPES.items())
     view = filters['view']
-    return (f'<form class="bar" action="/"><input type="hidden" name="view" value="{view}">'
+    job = filters.get('job_id')
+    job_field = f'<input type="hidden" name="job_id" value="{escape(job)}">' if job else ''
+    return (f'<form class="bar" action="/"><input type="hidden" name="view" value="{view}">' + job_field +
             f'<input name="q" aria-label="搜索名称" placeholder="搜索地点名称" maxlength="60" value="{escape(filters.get("q",""))}">'
             f'<select name="category" aria-label="地点类型"><option value="">全部类型</option>{options}</select>'
             f'<button>搜索</button><a class="plain" href="/?view={view}">重置</a></form>')
@@ -384,8 +388,10 @@ document.getElementById("import-file").addEventListener("change", async (event) 
 
 def collection_panel(db, hidden, filters=None, radius=3000):
     filters = dict(filters or {},view='candidates',radius=radius)
+    job = filters.get('job_id')
     pending = db.execute("""SELECT c.*, j.provider FROM collection_candidates c
-        JOIN collection_jobs j ON j.id=c.job_id WHERE c.status='pending' ORDER BY c.id DESC""")
+        JOIN collection_jobs j ON j.id=c.job_id WHERE c.status='pending'
+        AND (? IS NULL OR c.job_id=?) ORDER BY c.id DESC""", (job or None, job or None))
     rows = []
     for record in pending:
         snapshot = json.loads(record['dataset_json'])
@@ -436,7 +442,13 @@ def collection_panel(db, hidden, filters=None, radius=3000):
         <button formnovalidate name="decision" value="reject">驳回</button></form></dialog>"""
         comparison = '已有记录' if current else ('疑似重复' if duplicates else '待入库')
         output.append((f'<strong>{name}</strong>',TYPES[item['kind']],source,comparison,action))
-    return (f'<section class="surface"><h2>待审核共 {len(rows)} 条</h2>'+search_bar(filters)
+    if job:
+        heading = f'任务 #{escape(job)} · 待审核 {len(rows)} 条'
+        reset = '<p><a href="/?view=candidates">查看所有待审核候选</a></p>'
+    else:
+        heading = f'待审核共 {len(rows)} 条'
+        reset = ''
+    return (f'<section class="surface"><h2>{heading}</h2>'+reset+search_bar(filters)
             + table(['地点名称','类型','来源','比对结果','审核'],output)+nav+'</section>')
 
 
@@ -450,6 +462,8 @@ def jobs_panel(db, hidden, filters, overview=False):
         selected_jobs = jobs
     batch, nav = (jobs[:5],'') if overview else paginate(selected_jobs,filters)
     output = []
+    pending_by_job = dict(db.execute("""SELECT job_id, COUNT(*) FROM collection_candidates
+        WHERE status='pending' GROUP BY job_id"""))
     state = {'pending':'排队中','running':'执行中','success':'成功','failed':'失败'}
     latest = {}
     for job in jobs:
@@ -472,6 +486,9 @@ def jobs_panel(db, hidden, filters, overview=False):
                 action = f'<form action="/retry" method="post">{hidden}<input type="hidden" name="job_id" value="{job["id"]}"><button class="light">重新采集</button></form>'
             else:
                 action = '请重新上传'
+        pending_count = pending_by_job.get(job['id'], 0)
+        if pending_count:
+            action = f'<a href="/?view=candidates&amp;job_id={job["id"]}">审核本批 {pending_count} 条</a>'
         detail = (f'<details><summary>{area}</summary><small>任务 #{job["id"]} · {"定时" if job["trigger"]=="scheduled" else "手动"}'
                   f'<br>结束 {local_time(job["finished_at"])}<br>{escape(job["error"] or "")}</small></details>')
         output.append((detail,local_time(job['started_at']),f'<span class="tag {status}">{label}</span>',job['candidate_count'],action or '—'))
@@ -808,17 +825,53 @@ def pilot_page(db, token, radius, notice, is_admin, filters, map_config=None):
     <br>港中大（深圳）银行及 ATM 以园区代表点定位，入口与开放情况待确认。坐标 © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors（ODbL）</a></footer></dialog>""")
 
 
-class LocalDemoServer(HTTPServer):
+class LocalDemoServer(ThreadingHTTPServer):
+    # Let active handlers finish before start_server closes the shared database.
+    daemon_threads = False
+    request_queue_size = 24
+
+    def __init__(self, address, handler):
+        self.app_lock = Lock()
+        self.connections = BoundedSemaphore(24)
+        super().__init__(address, handler)
+
+    def get_request(self):
+        connection, address = super().get_request()
+        connection.settimeout(10)
+        return connection, address
+
+    def process_request(self, request, address):
+        if not self.connections.acquire(blocking=False):
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, address)
+        except BaseException:
+            self.connections.release()
+            raise
+
+    def process_request_thread(self, request, address):
+        try:
+            super().process_request_thread(request, address)
+        finally:
+            self.connections.release()
+
     def server_bind(self):
         # A loopback-only demo does not need to resolve the Windows computer name.
         TCPServer.server_bind(self)
         self.server_name, self.server_port = self.server_address
 
     def service_actions(self):
-        if not self.pilot:
+        if not self.pilot or not self.app_lock.acquire(blocking=False):
             return
+        try:
+            self.run_collection_jobs()
+        finally:
+            self.app_lock.release()
+
+    def run_collection_jobs(self):
         run_due_jobs(self.db)
-        # Network I/O is in one background worker; SQLite writes stay on server thread.
+        # The worker only fetches; database changes use the same lock as requests.
         if self.osm_future is not None:
             if not self.osm_future.done():
                 return
@@ -960,20 +1013,29 @@ class DemoHandler(BaseHTTPRequestHandler):
 
     def do_HEAD(self):
         if urlsplit(self.path).path == '/healthz':
-            self.health(head=True)
+            with self.server.app_lock:
+                self.health(head=True)
         else:
             self.send_error(405)
 
     def do_GET(self):
         path = urlsplit(self.path).path
+        # A slow map provider must not hold up database-backed pages.
+        if path.startswith('/_AMapService/'):
+            if not self.valid_host():
+                self.send_error(404)
+                return
+            self.serve_map_proxy()
+            return
+        with self.server.app_lock:
+            self.handle_page_request(path)
+
+    def handle_page_request(self, path):
         if path == '/healthz':
             self.health()
             return
         if not self.valid_host():
             self.send_error(404)
-            return
-        if path.startswith('/_AMapService/'):
-            self.serve_map_proxy()
             return
         if path in FORM_PATHS:
             notice = 'pilot-only' if path in ('/login', '/logout', '/import', '/verify', '/candidate', '/retry', '/collect-osm', '/facility-feedback', '/facility-review', '/collect-region', '/collect-priority') and not self.server.pilot else 'open-home'
@@ -1010,19 +1072,37 @@ class DemoHandler(BaseHTTPRequestHandler):
             if len(origins) != 1 or origins[0].lower() not in self.allowed_origins():
                 self.send_error(403)
                 return
-        if self.path in ('/import', '/verify', '/candidate', '/retry', '/collect-osm', '/facility-review', '/collect-region', '/collect-priority') and not self.is_admin():
-            self.send_error(403)
-            return
-        cookie = None
-        radius = 3000 if self.server.pilot else 1000
-        filters = {}
+        admin_only = self.path in ('/import', '/verify', '/candidate', '/retry', '/collect-osm',
+                                   '/facility-review', '/collect-region', '/collect-priority')
+        if admin_only:
+            with self.server.app_lock:
+                if not self.is_admin():
+                    self.send_error(403)
+                    return
         try:
             length = int(self.headers.get('Content-Length', '0'))
             max_length = MAX_IMPORT_BYTES * 3 + 4096 if self.path == '/import' else 4096
             if not 0 < length <= max_length:
                 raise ValueError('表单内容超出限制。')
-            fields = parse_qs(self.rfile.read(length).decode('utf-8'), keep_blank_values=True, max_num_fields=25)
+            body = self.rfile.read(length)
+            if len(body) != length:
+                raise ValueError('表单内容未完整接收。')
+            fields = parse_qs(body.decode('utf-8'), keep_blank_values=True, max_num_fields=25)
+        except ValueError as error:
+            with self.server.app_lock:
+                self.send_page(3000 if self.server.pilot else 1000, notice=str(error), status=400)
+            return
+        with self.server.app_lock:
+            if admin_only and not self.is_admin():
+                self.send_error(403)
+                return
+            self.handle_form(fields)
 
+    def handle_form(self, fields):
+        cookie = None
+        radius = 3000 if self.server.pilot else 1000
+        filters = {}
+        try:
             self.browser_form = 'view' in fields
             token = fields.get('token', [''])[0]
             if not secrets.compare_digest(token.encode('utf-8'), self.server.token.encode('ascii')):
@@ -1203,9 +1283,9 @@ def start_server(pilot_db=None, open_browser=False, port=0, collection_file=None
     if public_hosts and pilot_db is None:
         raise ValueError('Public mode is available only for the pilot database')
     if pilot_db is None:
-        db = connect(':memory:')
+        db = connect(':memory:', check_same_thread=False)
     else:
-        db = sqlite3.connect(pilot_db.resolve().as_uri() + '?mode=rw', uri=True)
+        db = sqlite3.connect(pilot_db.resolve().as_uri() + '?mode=rw', uri=True, check_same_thread=False)
         db.row_factory = sqlite3.Row
         db.execute('PRAGMA foreign_keys = ON')
         ensure_place_details(db)

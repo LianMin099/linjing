@@ -23,8 +23,8 @@ def ensure_place_details(db):
                 db.execute('ALTER TABLE places ADD COLUMN ' + column + ' TEXT')
 
 
-def connect(path):
-    db = sqlite3.connect(path)
+def connect(path, *, check_same_thread=True):
+    db = sqlite3.connect(path, check_same_thread=check_same_thread)
     db.row_factory = sqlite3.Row
     db.execute('PRAGMA foreign_keys = ON')
     db.executescript('''
