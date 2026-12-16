@@ -1082,17 +1082,16 @@ def explore_page(db, token, radius, is_admin, filters, map_config, communities, 
         "SELECT 1 FROM sqlite_master WHERE type='table' AND name='place_imports'").fetchone() else {}
     school_row = db.execute('SELECT school_longitude, school_latitude FROM place_imports LIMIT 1').fetchone() if references else None
     school = [school_row['school_longitude'], school_row['school_latitude']] if school_row else None
-    total = inventory.get('bank', 0) + inventory.get('atm', 0)
 
     hidden = form_fields(token, radius, {'view': 'explore', 'community': str(community['id']), 'kind': kind, 'sort': order})
     radius_options = ''.join('<option value="%s"%s>%s</option>' % (r, ' selected' if r == radius else '', ('%d 公里' % (r // 1000)) if r >= 1000 else ('%d 米' % r)) for r in RADII)
     community_options = ''.join('<option value="%s"%s>%s</option>' % (row['id'], ' selected' if row['id'] == community['id'] else '', escape(row['name'])) for row in communities)
     sort_options = ''.join('<option value="%s"%s>%s</option>' % (value, ' selected' if value == order else '', label) for value, label in (
         ('distance', '距离 · 由近到远'), ('farthest', '距离 · 由远到近'), ('name', '名称排序')))
-    kind_options = (('all', '全部'), ('bank', '银行'), ('atm', 'ATM'))
-    kind_radios = ''.join(
-        '<label class="%s"><input type="radio" name="kind" value="%s"%s><span>%s</span></label>' % ('is-on' if key == kind else '', key, ' checked' if key == kind else '', label)
-        for key, label in kind_options)
+    kind_options = ''.join(
+        f'<option value="{key}"{" selected" if key == kind else ""}>{label}</option>'
+        for key, label in (('all', '银行和 ATM'), ('bank', '仅银行'), ('atm', '仅 ATM'))
+    )
 
     # result cards
     cards = ''
@@ -1185,28 +1184,21 @@ def explore_page(db, token, radius, is_admin, filters, map_config, communities, 
             inventory.get('community', 0), inventory.get('bank', 0), inventory.get('atm', 0),
             inventory.get('community', 0), inventory.get('bank', 0), inventory.get('atm', 0))
 
-    def fact(value, label, cls=''):
-        return '<div class="%s"><strong>%s</strong><span>%s</span></div>' % (cls, value, label)
-
     return '''<div class="atlas">
-    <section class="explore-head"><div class="hero-copy"><span class="eyebrow">街区金融地图 / NEARBY</span>
-      <h1>查找小区周边的银行与 ATM</h1>
-      <p class="lead">选择小区、距离和网点类型，地图与列表会同步更新。也可以直接按默认条件查询。</p></div>
-      <div class="hero-facts">%(facts)s</div></section>
-    <form class="filters filter-deck" action="/" method="get" aria-label="筛选周边网点">
-      <div class="field-block location-block"><label class="step-label" for="community-select"><span class="step-no">1</span>选小区</label>
-        <div class="location-field">%(pin)s<select id="community-select" name="community" aria-label="所在小区">%(community_options)s</select></div></div>
-      <div class="field-block"><label class="step-label" for="radius-select"><span class="step-no">2</span>查多远</label>
-        <select id="radius-select" name="radius" aria-label="查询距离">%(radius_options)s</select></div>
-      <fieldset class="field-block kind-field"><legend class="step-label"><span class="step-no">3</span>找什么</legend>
-        <div class="segmented" role="radiogroup" aria-label="网点类型">%(kind_radios)s</div></fieldset>
-      <div class="field-block sort-block"><label class="step-label" for="sort-select">排序</label>
-        <select id="sort-select" name="sort" aria-label="排序">%(sort_options)s</select></div>
-      <button class="filter-submit" type="submit" aria-label="查已入库地点" title="查已入库地点">%(search)s 查询已入库地点</button>
-    </form>
     <div class="finder">
-      <div class="finder-head"><h2>附近网点</h2><button class="text-btn" type="button" data-open="about">%(info)s 怎么看地图</button></div>
-      <div class="modes"><div class="mode-tabs"><button id="saved-mode" type="button" aria-pressed="true">%(pin)s 收录网点</button><button id="live-mode" type="button" aria-pressed="false" disabled title="需在线地图"><span class="live-dot"></span>高德实时查找</button></div>
+      <div class="find-top"><h1>附近的银行与 ATM</h1>
+        <button class="text-btn" type="button" data-open="about">%(info)s 查询说明</button>
+      </div>
+      <form class="filters" action="/" method="get" aria-label="筛选周边网点">
+        <label>%(pin)s<select name="community" aria-label="所在小区">%(community_options)s</select></label>
+        <button type="submit" aria-label="查已入库地点" title="查询已入库地点">%(search)s</button>
+        <div class="tune">
+          <select name="radius" aria-label="查询距离">%(radius_options)s</select>
+          <select name="kind" aria-label="网点类型">%(kind_options)s</select>
+          <select name="sort" aria-label="排序">%(sort_options)s</select>
+        </div>
+      </form>
+      <div class="modes"><div class="mode-tabs"><button id="saved-mode" type="button" aria-pressed="true">附近网点</button><button id="live-mode" type="button" aria-pressed="false" disabled title="需在线地图"><span class="live-dot"></span>高德实时</button></div>
         <button id="mobile-switch" type="button">查看地图 %(chevron)s</button></div>
       <section class="saved-places" id="saved-places" aria-live="polite">
         <div class="caption"><span><strong class="caption-count">%(count)s</strong></span><span class="caption-split">%(split)s · 按直线距离</span></div>
@@ -1215,18 +1207,17 @@ def explore_page(db, token, radius, is_admin, filters, map_config, communities, 
       <section id="amap-live-results" hidden><div id="live-slot"></div><div class="caption"><span id="amap-live-count"></span><span>仅临时展示 · 不入库</span></div>
         <div id="amap-live-pager" hidden><button type="button" id="amap-prev-page">上一页</button><span id="amap-page-label"></span><button type="button" id="amap-next-page">下一页</button></div>
       </section>
-      <div class="finder-foot"><button class="community-link" type="button" data-open="community-info">%(building)s<span><small>当前所选小区</small><strong>%(community_name)s · 查看小区资料</strong></span></button><span>共收录 %(total)d 处网点</span></div>
+      <div class="finder-foot"><button class="community-link" type="button" data-open="community-info">%(building)s<span><small>当前所选小区</small><strong>%(community_name)s · 查看小区资料</strong></span></button><span class="finder-inventory">已收录 %(homes)d 小区<br>%(banks)d 家银行 · %(atms)d 台 ATM</span></div>
     </div>
     <section class="canvas" aria-label="周边地图"><div class="map-shell">%(map)s</div>
       <div class="legend"><span>所选小区</span><span>银行</span><span>ATM</span></div>
       <button id="back-list" type="button" aria-label="返回网点列表">%(back)s 返回列表</button></section>
     %(dialog)s%(about)s</div>''' % dict(
-        facts=fact(inventory.get('community', 0), '已收录小区', 'fact-home') + fact(inventory.get('bank', 0), '银行网点', 'fact-bank') + fact(inventory.get('atm', 0), '独立 ATM', 'fact-atm'),
-        hidden=hidden, pin=icon('pin'), community_options=community_options, radius_options=radius_options,
-        kind_radios=kind_radios, sort_options=sort_options, search=icon('search'), info=icon('info'),
+        homes=inventory.get('community', 0), banks=inventory.get('bank', 0), atms=inventory.get('atm', 0), pin=icon('pin'), community_options=community_options, radius_options=radius_options,
+        kind_options=kind_options, sort_options=sort_options, search=icon('search'), info=icon('info'),
         chevron=icon('chevron'), count=caption_counts, split=caption_split,
         results=('<ul class="results-list">' + cards + '</ul>') if cards else '', empty=empty_html, nav=bank_nav,
-        building=icon('building'), community_name=escape(community['name']), total=total,
+        building=icon('grid'), community_name=escape(community['name']),
         map=map_widget(community, page_rows, radius, map_config, location_diagram(community, page_rows, radius), school, nearby_homes),
         back=icon('back'), dialog=community_dialog, about=about)
 
