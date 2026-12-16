@@ -47,7 +47,13 @@ def validate_conditions(values):
     return clean
 
 
+def nearby_query(question):
+    return bool(re.fullmatch(r'.+附近(?:的小区|小区)?[。?!]*', normalize(question)))
+
+
 def parse_local(question, known_names=()):
+    if nearby_query(question):
+        raise ValueError('要按名称查找，请只输入小区名。要查看附近小区，请到「探索周边」选择中心小区和距离。')
     text = normalize(question)
     text = re.sub(r'(?<=\d),(?=\d{3}(?:\D|$))', '', text)
     text = re.sub(r'^(?:请帮我找|帮我找|我想找|请查找|查找|找一下|找)', '', text)
@@ -123,7 +129,7 @@ def parse_deepseek(question, api_key):
     if len(raw) > 65536:
         raise ValueError('解析响应过长')
     choice = json.loads(raw)['choices'][0]
-    if choice.get('finish_reason') != 'stop':
+    if not isinstance(choice, dict) or choice.get('finish_reason') != 'stop':
         raise ValueError('解析结果不完整')
     values = validate_conditions(json.loads(choice['message']['content']))
     if values.get('q') and normalize(values['q']) not in normalize(question):

@@ -4,6 +4,9 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from html import escape
 from http.cookies import CookieError, SimpleCookie
+from collections import deque
+from functools import lru_cache
+from http.client import HTTPException
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import json
@@ -19,7 +22,7 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 import webbrowser
 
 from map_config import load_config
-from natural_home_search import RADII as QUERY_RADII, MAX_QUESTION, parse_deepseek, parse_local
+from natural_home_search import RADII as QUERY_RADII, MAX_QUESTION, nearby_query, parse_deepseek, parse_local
 from live_map import map_widget, proxy_response
 from import_places import has_longgang_handoff, source_link
 from ui_assets import icon, shell, PUBLIC, ADMIN, ADMIN_HINTS
@@ -582,18 +585,26 @@ def dashboard(db, hidden, filters, inventory):
     return html + jobs_panel(db, hidden, filters, True)
 
 
+@lru_cache(maxsize=6)
+def coverage_metrics(centers, points):
+    # Ordered coordinates form the entire key. Edits automatically miss the cache.
+    result = []
+    for center in centers:
+        distances = [distance_m(center, point) for point in points]
+        result.append((min(distances, default=float('inf')), sum(d <= 3000 for d in distances)))
+    return tuple(result)
+
+
 def statistics_panel(db, communities, filters=None, radius=3000):
     filters = filters or {}
     district = has_longgang_handoff(db)
     kind = filters.get('kind', 'all')
     labels = {'all': '银行或 ATM', 'bank': '银行网点', 'atm': 'ATM'}
     facilities = list(db.execute("SELECT kind, longitude, latitude FROM places WHERE kind IN ('bank','atm')"))
-    points = [p for p in facilities if kind == 'all' or p['kind'] == kind]
-    ranking = []
-    for home in communities:
-        center = (home['longitude'], home['latitude'])
-        distances = sorted(distance_m(center, (p['longitude'], p['latitude'])) for p in points)
-        ranking.append((home, distances[0] if distances else float('inf'), sum(d <= 3000 for d in distances)))
+    points = tuple((p['longitude'], p['latitude']) for p in facilities if kind == 'all' or p['kind'] == kind)
+    centers = tuple((home['longitude'], home['latitude']) for home in communities)
+    ranking = [(home, nearest, count) for home, (nearest, count)
+               in zip(communities, coverage_metrics(centers, points))]
     total = len(ranking)
     if not total:
         return '<p>尚未收录小区。</p>'
@@ -1574,6 +1585,8 @@ class LocalDemoServer(ThreadingHTTPServer):
 
     def __init__(self, address, handler):
         self.app_lock = Lock()
+        self.natural_slot = BoundedSemaphore(1)
+        self.model_calls = deque()
         self.connections = BoundedSemaphore(24)
         super().__init__(address, handler)
 
@@ -1861,22 +1874,33 @@ class DemoHandler(BaseHTTPRequestHandler):
         if not 1 <= len(question) <= MAX_QUESTION:
             preview['message'] = '请输入 1 至 160 个字。'
             status = 400
-        elif fields.get('parser', ['local'])[0] == 'deepseek':
+        elif fields.get('parser', ['local'])[0] == 'deepseek' and not nearby_query(question):
             key = os.environ.get('LJ_DEEPSEEK_API_KEY')
             if not key or not self.server.natural_slot.acquire(blocking=False):
                 preview['message'] = '在线解析暂不可用，可以点「解析条件」或使用下方筛选。'
             else:
                 try:
-                    preview.update(method='DeepSeek 解析', conditions=parse_deepseek(question, key))
-                except (OSError, ValueError, TypeError, KeyError, IndexError):
-                    preview['message'] = '在线解析未能确认条件，请修改句子，或使用本地解析和普通筛选。'
+                    # The slot protects the rolling budget, including failed requests.
+                    calls = self.server.model_calls
+                    now = time.monotonic()
+                    while calls and calls[0] <= now - 60:
+                        calls.popleft()
+                    if len(calls) >= 10:
+                        preview['message'] = '本分钟在线解析次数已用完。可直接点「解析条件」使用本地查询，或稍后重试。'
+                    else:
+                        calls.append(now)
+                        preview.update(method='DeepSeek 解析', conditions=parse_deepseek(question, key))
+                except (OSError, HTTPException, ValueError, TypeError, KeyError, IndexError, RecursionError):
+                    preview['message'] = '在线解析未能确认条件。请写明名称、距离或历史参考价，或用下方筛选。'
                 finally:
                     self.server.natural_slot.release()
-        else:
+        if status == 200 and 'conditions' not in preview:
+            reason = preview.get('message')
             try:
-                preview.update(method='本地规则解析', conditions=parse_local(question, names))
+                method = '在线解析未完成，已用本地规则解析' if reason else '本地规则解析'
+                preview.update(method=method, conditions=parse_local(question, names))
             except ValueError as error:
-                preview['message'] = str(error)
+                preview['message'] = reason or str(error)
         with self.server.app_lock:
             self.send_page(3000, status=status, filters=pilot_filters({'view': ['homes']}), natural=preview)
 
@@ -2111,7 +2135,6 @@ def start_server(pilot_db=None, open_browser=False, port=0, collection_file=None
         if server.pilot:
             server.school_reference = json.loads((Path(__file__).resolve().parent / 'samples' / 'pilot_osm.json').read_text(encoding='utf-8'))['school']
         server.token = secrets.token_urlsafe(24)
-        server.natural_slot = BoundedSemaphore(1)
         server.admin_sessions = {}
         server.messages = {}
         url = 'http://127.0.0.1:{}'.format(server.server_port)
