@@ -176,6 +176,19 @@ def numeric_home_value(value, field):
     return float(match.group(1)) if match else None
 
 
+def reference_price_date(value, evidence):
+    published = evidence.get('reference_price_date')
+    if published and re.fullmatch(r'(?:19|20)\d{2}-\d{2}-\d{2}', published):
+        return published
+    # Older rows lack import evidence. Only read dates in the price's parenthesized note.
+    match = re.fullmatch(
+        r'[0-9,，]+(?:\.[0-9]{1,2})?\s*元/(?:平方米|㎡|m²)[（(]\s*'
+        r'((?:19|20)\d{2}(?:-\d{1,2}(?:-\d{1,2})?|年(?:\d{1,2}月(?:\d{1,2}日)?)?))'
+        r'(?:\s+[^）)]+)?[）)]',
+        (value or '').strip())
+    return match.group(1) if match else ''
+
+
 def home_matches(row, filters):
     for field, prefix in (('built_year','year'),('avg_price','price')):
         low, high = filters.get(prefix+'_min',''),filters.get(prefix+'_max','')
@@ -655,11 +668,20 @@ def statistics_panel(db, communities, filters=None, radius=3000):
     </div>''' % dict(area='龙岗区 · ' if district else '', total=total, kind_phrase=kind_phrase, hits=hits, missing=total - hits, scope=scope, tabs=tabs,
                     headline=headline, measure=measure, percent=percent, chart=chart, sort_links=sort_links, rows=rows, nav=nav)
     # Data-gap note: only shows avg-price distribution if numeric comparable prices exist; otherwise states the gap honestly.
-    dates = r'(?:19|20)\d{2}(?:[-年]\d{1,2}(?:[-月]\d{1,2}日?)?)?'
-    priced = [(numeric_home_value(row['avg_price'], 'avg_price'), re.search(dates, row['avg_price'] or ''))
-              for row in communities]
-    known_prices = [price for price, date in priced if date and price is not None and price > 0]
-    price_dates = sorted({date.group() for price, date in priced if date and price is not None and price > 0})
+    evidence = {}
+    if district:
+        evidence = {row['place_id']: json.loads(row['record_json']) for row in db.execute(
+            """SELECT place_id, record_json FROM place_import_evidence
+               JOIN places ON places.id=place_id WHERE kind='community' AND avg_price IS NOT NULL""")}
+    known_prices, price_dates = [], set()
+    for row in communities:
+        price = numeric_home_value(row['avg_price'], 'avg_price')
+        if price is None or price <= 0:
+            continue
+        published = reference_price_date(row['avg_price'], evidence.get(row['id'], {}))
+        if published:
+            known_prices.append(price)
+            price_dates.add(published)
     if known_prices:
         price_bars = ''
         for label, lower, upper in [('低于 3 万', 0, 30000), ('3 万至不足 5 万', 30000, 50000), ('5 万至不足 7 万', 50000, 70000), ('7 万及以上', 70000, float('inf'))]:
@@ -667,7 +689,7 @@ def statistics_panel(db, communities, filters=None, radius=3000):
             price_bars += '<li><strong>%s</strong><meter max="%d" value="%d"></meter><span>%d 个</span></li>' % (label, len(known_prices), count, count)
         panel += ('<section class="surface data-gaps"><div class="gap-icon">' + icon('bank') + '</div><div><h2>官方历史二手住房成交参考价分布（元/㎡）</h2>'
                   '<p>统计 %d 个小区中有历史参考价记录的 %d 个，缺失值不计为零。历史参考价不代表当前市场价格。</p><ul class="statistics-bars">%s</ul></div></section>' % (len(communities), len(known_prices), price_bars))
-        panel += '<p class="reach-note">参考价发布日 ' + escape('、'.join(price_dates)) + ' · <a href="https://zjj.sz.gov.cn/csml/fdchcsfzyjzx/xxgk/tzgg/content/post_8545737.html">深圳市住房和建设局原公告</a> · 数据开放信息由深圳市政府数据开放平台提供。</p>'
+        panel += '<p class="reach-note">参考价发布日 ' + escape('、'.join(sorted(price_dates))) + ' · <a href="https://zjj.sz.gov.cn/csml/fdchcsfzyjzx/xxgk/tzgg/content/post_8545737.html">深圳市住房和建设局原公告</a> · 数据开放信息由深圳市政府数据开放平台提供。</p>'
     else:
         panel += ('<section class="surface data-gaps"><div class="gap-icon">' + icon('info') + '</div><div><h2>均价、建成年份等小区资料暂未纳入统计</h2>'
                   '<p>统计页只回答「整体覆盖怎么样」。当前库中还没有可比的参考均价与建成年份，因此不展示均价分布；这些缺口不会被当作 0 计算。</p></div></section>')
@@ -727,11 +749,7 @@ def facility_feedback_panel(db, hidden, community, is_admin, filters):
             f'<h2>补充与停业反馈 · 待处理 {pending} 条</h2><ol class="records">' + (''.join(items) or '<li>暂无反馈</li>') + '</ol>'+nav+'</section>')
 
 
-def home_field_sources(db, place_id):
-    saved = db.execute("SELECT record_json FROM place_import_evidence WHERE place_id=?", (place_id,)).fetchone()
-    if not saved:
-        return ''
-    record = json.loads(saved['record_json'])
+def home_field_sources(record):
     links = []
     for field, label in (('reference_price_source_url','官方历史参考价原表'),
                          ('property_fee_source_url','龙岗区住建局公租房公告')):
@@ -769,6 +787,9 @@ def home_directory(db, communities, filters, radius):
         check = checks.get(row['id'])
         has_missing_hint = not address_esc or '待核实' in address_esc
         profile_rows = ''
+        saved = (db.execute("SELECT record_json FROM place_import_evidence WHERE place_id=?",
+                            (row['id'],)).fetchone() if district else None)
+        evidence = json.loads(saved['record_json']) if saved else {}
         labels = {'property_fee': '物业费标准', 'amenity': '周边配套', 'administrative_community': '所属社区',
                   'primary_school_notice': '公办小学招生地段参考', 'green_property_rating': '绿色物业评价'}
         count_known = 0
@@ -777,7 +798,7 @@ def home_directory(db, communities, filters, radius):
                 profile_rows += '<li><b>%s：</b>%s</li>' % (label, escape(row[key]))
                 count_known += 1
         for key, label in (('built_year', '建成年代'), ('avg_price', '参考价')):
-            if key == 'avg_price' and not re.search(r'(?:19|20)\d{2}[-年]', row[key] or ''):
+            if key == 'avg_price' and not reference_price_date(row[key], evidence):
                 continue
             if row[key] not in (None, '', '未知', '未知（待核对）'):
                 profile_rows += '<li><b>%s：</b>%s</li>' % (label, escape(row[key]))
@@ -806,7 +827,7 @@ def home_directory(db, communities, filters, radius):
                 version=row['version'], radius_label=(('%g 公里' % (radius / 1000)) if radius >= 1000 else ('%d 米' % radius)),
                 verification=escape(verification_state(row, check)),
                 profile_rows=profile_rows, missing_note=missing_note,
-                evidence=verification_evidence(check) + (home_field_sources(db, row['id']) if district else '')))
+                evidence=verification_evidence(check) + home_field_sources(evidence)))
     listing = ('<div class="directory-row directory-labels"><span>小区名称与位置</span><span></span></div><ul>' + ''.join(entries) + '</ul>') if entries else (
         '<div class="home-empty"><h3>没有找到符合条件的小区</h3><p>试试更短的名称，或清除筛选条件再找。</p><a href="/?view=homes">查看全部小区</a></div>')
     inventory = {row['kind']: row['total'] for row in db.execute('SELECT kind, COUNT(*) AS total FROM places GROUP BY kind')}

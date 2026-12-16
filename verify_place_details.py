@@ -81,6 +81,34 @@ def main():
             print('通过：旧库升级、扩展字段候选审核及页面展示、未知值保护、重复采集去重。数据为构造测试值。')
 
 
+def verify_reference_price_dates():
+    sample = json.loads((Path(__file__).parent / 'samples/pilot_osm.json').read_text(encoding='utf-8'))
+    homes = [place for place in sample['places'] if place['kind'] == 'community']
+    homes[0]['avg_price'] = '42000元/㎡（2021-02-08 官方二手住房成交参考价）'
+    homes[1]['avg_price'] = '52000元/㎡'
+    homes[2]['avg_price'] = '53000元/㎡（备注 2000-01-01）'
+    with closing(connect(':memory:')) as db:
+        ensure_tables(db)
+        import_dataset(db, *validate_dataset(sample))
+        stats = pilot_filters({'view': ['statistics']})
+        page = pilot_page(db, 'test-only', 3000, '', False, stats)
+        assert '参考价发布日 2021-02-08 ·' in page
+        assert '参考价发布日 2000' not in page
+        assert '有历史参考价记录的 1 个' in page
+        directory = pilot_page(db, 'test-only', 3000, '', False, dict(stats, view='homes'))
+        assert homes[0]['avg_price'] in directory
+        assert homes[2]['avg_price'] not in directory
+        db.execute('CREATE TABLE database_scope(name TEXT PRIMARY KEY)')
+        db.execute("INSERT INTO database_scope VALUES ('longgang-handoff')")
+        db.execute('CREATE TABLE place_import_evidence(place_id INTEGER PRIMARY KEY, record_json TEXT)')
+        db.execute('INSERT INTO place_import_evidence SELECT id,? FROM places WHERE name=?',
+                   (json.dumps({'reference_price_date': '2023-02-08'}), homes[0]['name']))
+        page = pilot_page(db, 'test-only', 3000, '', False, stats)
+        assert '参考价发布日 2023-02-08 ·' in page
+        assert '参考价发布日 2000' not in page and '2021-02-08' not in page
+        print('通过：参考价发布日期优先使用原始字段，旧记录仅解析括号内的日期。金额与备注中的年份不计入。')
+
+
 def verify_reviewed_expansion():
     from run_pilot import seed_reviewed_expansion
     from linjing_db import latest_verifications
@@ -143,5 +171,6 @@ def verify_existing_pilot():
 
 if __name__ == '__main__':
     main()
+    verify_reference_price_dates()
     verify_reviewed_expansion()
     verify_existing_pilot()
