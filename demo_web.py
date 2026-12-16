@@ -19,6 +19,7 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 import webbrowser
 
 from map_config import load_config
+from natural_home_search import RADII as QUERY_RADII, MAX_QUESTION, parse_deepseek, parse_local
 from live_map import map_widget, proxy_response
 from import_places import has_longgang_handoff, source_link
 from ui_assets import icon, shell, PUBLIC, ADMIN, ADMIN_HINTS
@@ -157,6 +158,9 @@ def pilot_filters(fields):
         'sort': fields.get('sort',['distance'])[0] if fields.get('sort',['distance'])[0] in (('nearest','farthest','count') if view=='statistics' else ('distance','name','farthest')) else 'distance',
         'year_min':positive('year_min'), 'year_max':positive('year_max'),
         'price_min':positive('price_min'), 'price_max':positive('price_max'),
+        **{key: positive(key) for key in ('bank_radius', 'atm_radius')
+           if view == 'homes' and os.environ.get('LJ_NATURAL_SEARCH') == '1'
+           and int(positive(key, '0')) in QUERY_RADII},
         'candidate_page': page if page.isascii() and page.isdigit() and len(page) <= 7 and int(page) > 0 else '1',
         'community': community if community.isascii() and community.isdigit() and len(community) <= 18 else '',
         'kind': kind if kind in PLACE_TYPES else 'all',
@@ -759,8 +763,65 @@ def home_field_sources(record):
     return '<p class="verification-evidence">' + ' · '.join(links) + '</p>' if links else ''
 
 
-def home_directory(db, communities, filters, radius):
+def nearby_home_filter(db, communities, constraints):
+    facilities = db.execute("SELECT kind, longitude, latitude FROM places WHERE kind IN ('bank','atm')").fetchall()
+    points = {kind: [(p['longitude'], p['latitude']) for p in facilities if p['kind'] == kind]
+              for kind in constraints}
+    return [row for row in communities
+            if all(any(distance_m((row['longitude'], row['latitude']), point) <= limit for point in points[kind])
+                   for kind, limit in constraints.items())]
+
+
+def home_condition_labels(conditions):
+    labels = []
+    if conditions.get('q'):
+        labels.append('名称含「' + conditions['q'] + '」')
+    for kind, label in (('bank', '银行'), ('atm', '独立 ATM')):
+        if conditions.get(kind + '_radius'):
+            distance = int(conditions[kind + '_radius'])
+            unit = ('%g 公里' % (distance / 1000)) if distance >= 1000 else ('%d 米' % distance)
+            labels.append(unit + '内有' + label)
+    for key, label in (('price_min', '历史参考价 ≥ '), ('price_max', '历史参考价 ≤ ')):
+        if conditions.get(key):
+            labels.append(label + '{:,} 元/㎡'.format(int(conditions[key])))
+    return ''.join('<li>{}</li>'.format(escape(label)) for label in labels)
+
+
+def natural_home_panel(token, preview, conditions):
+    preview = preview or {}
+    proposed = preview.get('conditions')
+    buttons = '<button type="submit" name="parser" value="local">解析条件</button>'
+    if os.environ.get('LJ_DEEPSEEK_API_KEY'):
+        buttons += '<button type="submit" name="parser" value="deepseek" class="btn-secondary">用 DeepSeek 解析</button>'
+        hint = '<small>仅点「用 DeepSeek 解析」时发送这句话，请勿输入个人信息。</small>'
+    else:
+        hint = '<small>当前使用本地规则解析。可同时指定银行、ATM 的不同距离。</small>'
+    feedback = ''
+    if proposed:
+        link = '/?' + urlencode(dict(view='homes', **proposed)) + '#home-results'
+        feedback = ('<div class="natural-feedback"><strong>%s · 请确认筛选条件</strong><ul>%s</ul>'
+                    '<a class="btn-primary" href="%s">确认并查找</a></div>' %
+                    (escape(preview['method']), home_condition_labels(proposed), escape(link)))
+    elif preview.get('message'):
+        feedback = '<p class="natural-feedback" role="status">' + escape(preview['message']) + '</p>'
+    applied = ('<div class="natural-applied"><strong>已应用条件</strong><ul>' + home_condition_labels(conditions) +
+               '</ul><p>距离按已收录地点的参考坐标估算。参考价为 2021-02-08 官方历史参考价，缺失值不参加价格筛选。</p></div>') if conditions else ''
+    return ('<section class="natural-homes" aria-labelledby="natural-homes-title"><h2 id="natural-homes-title">一句话找小区</h2>'
+            '<form method="post" action="/natural-homes"><input type="hidden" name="token" value="%s">'
+            '<label for="home-question">你想找什么样的小区？</label><div class="natural-input">'
+            '<textarea id="home-question" name="question" rows="2" maxlength="%d" required autocomplete="off" '
+            'placeholder="例如 3 公里内有 ATM，参考价不超过 5 万">%s</textarea>%s</div>%s</form>%s%s</section>'
+            % (escape(token), MAX_QUESTION, escape(preview.get('question', '')), buttons, hint, feedback, applied))
+
+
+def home_directory(db, communities, filters, radius, token='', natural=None):
     results = [row for row in communities if home_matches(row, filters) and matches(row, filters)]
+    district = has_longgang_handoff(db)
+    enabled = district and os.environ.get('LJ_NATURAL_SEARCH') == '1'
+    constraints = {kind: int(filters[kind + '_radius']) for kind in ('bank', 'atm')
+                   if enabled and filters.get(kind + '_radius')}
+    if constraints:
+        results = nearby_home_filter(db, results, constraints)
     batch, navigation = paginate(results, filters, 'home_page')
     checks = latest_verifications(db)
     query = escape(filters.get('q', ''))
@@ -770,8 +831,12 @@ def home_directory(db, communities, filters, radius):
     inputs = ''.join('<label>%s<input type="number" min="1" max="9999999" name="%s" value="%s" placeholder="不限"></label>'
                      % (label, key, escape(filters.get(key, ''))) for key, label in fields)
     options = ''.join('<option value="%s"%s>%s内</option>' % (r, ' selected' if r == radius else '', ('%d 公里' % (r // 1000)) if r >= 1000 else ('%d 米' % r)) for r in RADII)
-    reset = '<a href="/?view=homes">清除筛选</a>' if query or advanced or radius != 3000 else ''
-    district = has_longgang_handoff(db)
+    reset = '<a href="/?view=homes">清除筛选</a>' if query or advanced or radius != 3000 or constraints else ''
+    active = {key: filters[key] for key in ('q', 'bank_radius', 'atm_radius', 'price_min', 'price_max')
+              if filters.get(key)}
+    assist = natural_home_panel(token, natural, active) if enabled else ''
+    preserved = ''.join('<input type="hidden" name="%s_radius" value="%d">' % (kind, limit)
+                        for kind, limit in constraints.items())
     entries = []
     for row in batch:
         places = nearby_banks(db, row['id'], radius)
@@ -832,7 +897,7 @@ def home_directory(db, communities, filters, radius):
         '<div class="home-empty"><h3>没有找到符合条件的小区</h3><p>试试更短的名称，或清除筛选条件再找。</p><a href="/?view=homes">查看全部小区</a></div>')
     inventory = {row['kind']: row['total'] for row in db.execute('SELECT kind, COUNT(*) AS total FROM places GROUP BY kind')}
     total_communities = inventory.get('community', 0)
-    if filters.get('q') or advanced or radius != 3000:
+    if filters.get('q') or advanced or radius != 3000 or constraints:
         result_text = '找到 <strong>%d</strong> 个符合条件的小区' % len(results)
     else:
         result_text = '全部 <strong>%d</strong> 个已收录小区' % len(results)
@@ -842,17 +907,19 @@ def home_directory(db, communities, filters, radius):
         <h1>按名称查找小区</h1>
         <p class="lead">搜小区名称，查看地址与周边银行、ATM 数量。点「看周边」打开地图。</p></div>
         <div class="hero-facts"><div class="fact-home"><strong>%(total_communities)d</strong><span>已收录小区</span></div></div></section>
-      <div class="dir-search-card"><form class="directory-search" action="/" role="search"><input type="hidden" name="view" value="homes">
+      %(assist)s
+      <div class="dir-search-card"><form class="directory-search" action="/" role="search"><input type="hidden" name="view" value="homes">%(preserved)s
         <label class="search-input">%(search)s<span class="field-caption">按小区名称查找</span><input type="search" name="q" aria-label="小区名称" value="%(query)s" maxlength="60" placeholder="输入小区名称，例如：中海康城"></label>
         <div class="radius-field"><span class="field-caption">统计多远内的网点</span><select aria-label="周边范围" name="radius">%(options)s</select></div>
         <button type="submit">搜索小区</button>
         <details%(open)s><summary>%(tune)s 补充资料筛选</summary><div>%(inputs)s<button type="submit">应用筛选</button></div>
           <small>按建成年份或参考价筛选只会匹配有该项资料的小区，缺失值不计为零。</small></details>
       </form></div>
-      <div class="directory-summary">%(result_text)s%(reset)s<span>%(radius_label)s内已收录网点按直线距离统计，同一网点在同一小区只计一次</span></div>
+      <div class="directory-summary" id="home-results">%(result_text)s%(reset)s<span>%(radius_label)s内已收录网点按直线距离统计，同一网点在同一小区只计一次</span></div>
       <div class="directory-list">%(listing)s%(navigation)s</div></div>''' % dict(
         area='龙岗区 · ' if district else '', total_communities=total_communities, search=icon('search'), query=query, options=options,
         open=' open' if advanced else '', tune=icon('tune'), inputs=inputs, result_text=result_text, reset=reset,
+        assist=assist, preserved=preserved,
         radius_label=('%d 公里' % (radius // 1000)) if radius >= 1000 else ('%d 米' % radius),
         listing=listing, navigation=navigation)
 
@@ -1441,7 +1508,7 @@ def history_page(db, hidden, filters, radius, collectors_read=None):
     return html
 
 
-def pilot_page(db, token, radius, notice, is_admin, filters, map_config=None, status=200):
+def pilot_page(db, token, radius, notice, is_admin, filters, map_config=None, status=200, natural=None):
     communities = db.execute("SELECT * FROM places WHERE kind = 'community' ORDER BY name, id").fetchall()
     if not communities:
         return '<!doctype html><html lang="zh-CN"><meta charset="utf-8"><p>数据库里还没有小区记录。</p></html>'
@@ -1478,7 +1545,7 @@ def pilot_page(db, token, radius, notice, is_admin, filters, map_config=None, st
     if view == 'explore':
         return render(explore_page(db, token, radius, is_admin, filters, map_config, communities, community, inventory))
     if view == 'homes':
-        return render(home_directory(db, communities, filters, radius))
+        return render(home_directory(db, communities, filters, radius, token, natural))
     if view == 'statistics':
         return render(statistics_panel(db, communities, filters, radius))
     if view == 'feedback':
@@ -1626,7 +1693,7 @@ class DemoHandler(BaseHTTPRequestHandler):
         age = '; Max-Age=0' if clear else '; Max-Age=28800'
         return f'{ADMIN_COOKIE}={value}; Path=/; HttpOnly; SameSite=Strict{age}{suffix}'
 
-    def send_page(self, radius=1000, searched=False, notice='', status=200, filters=None):
+    def send_page(self, radius=1000, searched=False, notice='', status=200, filters=None, natural=None):
         if status < 400 and self.server.pilot and self.command == 'POST' and filters and getattr(self,'browser_form',False):
             # Return to a safe, bookmarkable GET after a browser submission.
             key = secrets.token_urlsafe(20)
@@ -1638,7 +1705,7 @@ class DemoHandler(BaseHTTPRequestHandler):
             self.send_header('Cache-Control','no-store')
             self.end_headers()
             return
-        content = (pilot_page(self.server.db, self.server.token, radius, notice, self.is_admin(), filters or pilot_filters({}), self.server.map_config, status) if self.server.pilot
+        content = (pilot_page(self.server.db, self.server.token, radius, notice, self.is_admin(), filters or pilot_filters({}), self.server.map_config, status, natural) if self.server.pilot
 
                    else page(self.server.db, self.server.token, radius, searched, notice))
         body = content.encode('utf-8')
@@ -1738,7 +1805,9 @@ class DemoHandler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         paths = FORM_PATHS if self.server.pilot else ('/correction', '/review')
-        if not self.valid_host() or self.path not in paths:
+        natural = (self.path == '/natural-homes' and self.server.pilot
+                   and os.environ.get('LJ_NATURAL_SEARCH') == '1')
+        if not self.valid_host() or (self.path not in paths and not natural):
             self.send_error(404)
             return
         if self.server.public_mode:
@@ -1767,11 +1836,49 @@ class DemoHandler(BaseHTTPRequestHandler):
             with self.server.app_lock:
                 self.send_page(3000 if self.server.pilot else 1000, notice=str(error), status=400)
             return
+        if natural:
+            self.handle_natural_homes(fields)
+            return
         with self.server.app_lock:
             if admin_only and not self.is_admin():
                 self.send_error(403)
                 return
             self.handle_form(fields)
+
+    def handle_natural_homes(self, fields):
+        token = fields.get('token', [''])[0]
+        if not secrets.compare_digest(token.encode('utf-8'), self.server.token.encode('ascii')):
+            self.send_error(403)
+            return
+        question = fields.get('question', [''])[0].strip()
+        with self.server.app_lock:
+            if not has_longgang_handoff(self.server.db):
+                self.send_error(404)
+                return
+            names = [row[0] for row in self.server.db.execute("SELECT name FROM places WHERE kind='community'")]
+        preview = {'question': question[:MAX_QUESTION]}
+        status = 200
+        if not 1 <= len(question) <= MAX_QUESTION:
+            preview['message'] = '请输入 1 至 160 个字。'
+            status = 400
+        elif fields.get('parser', ['local'])[0] == 'deepseek':
+            key = os.environ.get('LJ_DEEPSEEK_API_KEY')
+            if not key or not self.server.natural_slot.acquire(blocking=False):
+                preview['message'] = '在线解析暂不可用，可以点「解析条件」或使用下方筛选。'
+            else:
+                try:
+                    preview.update(method='DeepSeek 解析', conditions=parse_deepseek(question, key))
+                except (OSError, ValueError, TypeError, KeyError, IndexError):
+                    preview['message'] = '在线解析未能确认条件，请修改句子，或使用本地解析和普通筛选。'
+                finally:
+                    self.server.natural_slot.release()
+        else:
+            try:
+                preview.update(method='本地规则解析', conditions=parse_local(question, names))
+            except ValueError as error:
+                preview['message'] = str(error)
+        with self.server.app_lock:
+            self.send_page(3000, status=status, filters=pilot_filters({'view': ['homes']}), natural=preview)
 
     def handle_form(self, fields):
         cookie = None
@@ -2004,6 +2111,7 @@ def start_server(pilot_db=None, open_browser=False, port=0, collection_file=None
         if server.pilot:
             server.school_reference = json.loads((Path(__file__).resolve().parent / 'samples' / 'pilot_osm.json').read_text(encoding='utf-8'))['school']
         server.token = secrets.token_urlsafe(24)
+        server.natural_slot = BoundedSemaphore(1)
         server.admin_sessions = {}
         server.messages = {}
         url = 'http://127.0.0.1:{}'.format(server.server_port)

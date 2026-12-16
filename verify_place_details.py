@@ -4,12 +4,14 @@ import json
 from pathlib import Path
 import sqlite3
 from tempfile import TemporaryDirectory
+from unittest.mock import MagicMock, patch
 
 from collection_jobs import create_upload_job, ensure_tables, review_candidate
 from demo_web import pilot_page, pilot_filters, numeric_home_value, home_matches
 from import_places import import_dataset, validate_dataset
 from linjing_db import connect
 from migrate_longgang import file_hash, migrate, read_only
+from natural_home_search import parse_deepseek, parse_local
 
 
 def main():
@@ -151,6 +153,65 @@ def verify_migration_copy():
         print('通过：迁移另建副本、保留地点身份及候选、补空白资料，重跑零写入。')
 
 
+def verify_natural_home_search():
+    known = ('中海康城花园', '中海康城花园二期')
+    good = {
+        '3 公里内有 ATM、1 公里内有银行、参考价不超过 5 万的小区':
+            {'atm_radius': 3000, 'bank_radius': 1000, 'price_max': 50000},
+        '找中海康城': {'q':'中海康城'},
+        '500 米内有 ATM': {'atm_radius':500},
+        '半公里内有银行': {'bank_radius':500},
+        '两公里内有ATM': {'atm_radius':2000},
+        '1km内有ATM': {'atm_radius':1000},
+        '二千米内有银行': {'bank_radius':2000},
+        '一公里内有银行网点': {'bank_radius':1000},
+        '３公里内有ＡＴＭ': {'atm_radius':3000},
+        '1公里内有银行和ATM': {'bank_radius':1000,'atm_radius':1000},
+        '1公里内有ATM和银行': {'bank_radius':1000,'atm_radius':1000},
+        '1公里内至少有ATM': {'atm_radius':1000},
+        '找中海康城，同时1公里内有ATM。': {'q':'中海康城','atm_radius':1000},
+        '小区名称：龙岗不存在的地方': {'q':'龙岗不存在的地方'},
+        '价格不超过5万、1公里内有ATM': None,
+        '参考价不少于4.5万元': {'price_min':45000},
+        '历史参考价50,000到60,000元/㎡': {'price_min':50000,'price_max':60000},
+        '参考价5万至6万': {'price_min':50000,'price_max':60000},
+        '官方历史参考价≤5万元/平方米': {'price_max':50000},
+        '参考价不少于4万且参考价至多6万': {'price_min':40000,'price_max':60000},
+        '2公里内有ATM且500米内有ATM': {'atm_radius':500},
+        '找性价比高的小区': None,
+        '2.5公里内有ATM': None,
+        '1公里内没有银行': None,
+        '1公里内有银行或ATM': None,
+        '参考价6万到5万': None,
+        '参考价5万到6': None,
+        '1公里内有银行、附近小学排名': None,
+    }
+    for question, expected in good.items():
+        try:
+            result = parse_local(question, known)
+        except ValueError:
+            result = None
+        assert result == expected, (question, result, expected)
+    response = MagicMock()
+    response.__enter__.return_value = response
+    valid = {'choices': [{'finish_reason':'stop','message':{'content':'{"atm_radius": 500}'}}]}
+    response.read.return_value = json.dumps(valid).encode()
+    with patch('natural_home_search.build_opener') as opener:
+        opener.return_value.open.return_value = response
+        assert parse_deepseek('500米内有ATM', 'test-only') == {'atm_radius':500}
+        request = opener.return_value.open.call_args[0][0]
+        assert request.full_url == 'https://api.deepseek.com/chat/completions'
+        valid['choices'][0]['message']['content'] = '{"bank_radius": 2500}'
+        response.read.return_value = json.dumps(valid).encode()
+        try:
+            parse_deepseek('2500米内有银行', 'test-only')
+        except ValueError:
+            pass
+        else:
+            raise AssertionError('模型无法提交超出白名单的距离')
+    print('通过：28 条中文查询，验证歧义、矛盾和超范围处理；模型请求及输出校验使用本机替身。')
+
+
 def verify_reviewed_expansion():
     from run_pilot import seed_reviewed_expansion
     from linjing_db import latest_verifications
@@ -215,5 +276,6 @@ if __name__ == '__main__':
     main()
     verify_reference_price_dates()
     verify_migration_copy()
+    verify_natural_home_search()
     verify_reviewed_expansion()
     verify_existing_pilot()
