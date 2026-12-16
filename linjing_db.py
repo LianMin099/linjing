@@ -318,3 +318,14 @@ def review_correction(db, correction_id, approve):
             ''', (correction['proposed_address'], correction['place_id'], correction['base_version']))
             if updated.rowcount != 1:
                 raise ValueError('地点已更新，请核对最新信息后重新提交')
+            db.execute('''CREATE TABLE IF NOT EXISTS place_changes (
+                id INTEGER PRIMARY KEY, place_id INTEGER NOT NULL REFERENCES places(id),
+                old_version INTEGER NOT NULL, new_version INTEGER NOT NULL,
+                source_url TEXT NOT NULL, source_id TEXT NOT NULL, changed_fields TEXT NOT NULL,
+                collected_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            )''')
+            db.execute('''INSERT INTO place_changes
+                (place_id,old_version,new_version,source_url,source_id,changed_fields)
+                VALUES (?,?,?,'/?view=history&history_kind=corrections',?,'address')''',
+                (correction['place_id'], correction['base_version'], correction['base_version'] + 1,
+                 'correction:{}'.format(correction_id)))
