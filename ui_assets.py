@@ -1147,4 +1147,19 @@ main{padding:16px 12px 30px}
 .page-feedback .field-label .req{margin-left:4px}
 .map-picker-menu input:focus-visible{outline:2px solid #4c856d;outline-offset:-2px}
 .v-explore .map-picker-trigger:focus-visible{outline:2px solid #4c856d}
+
+/* The location input and search action share one outline. */
+.v-explore .finder .filters>label{
+  border:1px solid #d5e2db;border-right:0;background:#f3f7f5;
+  box-shadow:none;outline:none;border-radius:10px 0 0 10px
+}
+.v-explore .finder .filters>label:is(:hover,:focus-within,:has([aria-expanded=true])){
+  background:#eef5f1;border-color:#65947d;box-shadow:none;outline:none
+}
+.v-explore .finder .filters>label .map-picker-trigger:is(:hover,:focus-visible,[aria-expanded=true]){
+  background:transparent;box-shadow:none;outline:none
+}
+.v-explore .finder .filters>label .map-picker-trigger:focus-visible span{
+  text-decoration:underline;text-decoration-thickness:1px;text-underline-offset:4px
+}
 """
