@@ -127,6 +127,7 @@ if (typeof HTMLElement.prototype.showPopover === 'function') {
     trigger.setAttribute('aria-expanded', 'false');
     panel.id = 'map-picker-' + index;
     trigger.setAttribute('aria-controls', panel.id);
+    trigger.setAttribute('popovertarget', panel.id);
     trigger.append(display);
     const renderTrigger = () => {
       display.textContent = select.selectedOptions[0].text;
@@ -189,7 +190,7 @@ if (typeof HTMLElement.prototype.showPopover === 'function') {
       else optionButtons[select.selectedIndex].focus();
     });
     trigger.addEventListener('click', () => {
-      if (panel.matches(':popover-open')) { panel.hidePopover(); return; }
+      if (panel.matches(':popover-open')) return;
       if (search) { search.value = ''; search.dispatchEvent(new Event('input')); }
       const rect = (searchable ? trigger.closest('label') || trigger : trigger).getBoundingClientRect();
       const width = Math.min(innerWidth - 24, searchable ? Math.max(240, rect.width) : Math.max(138, rect.width));
@@ -200,7 +201,6 @@ if (typeof HTMLElement.prototype.showPopover === 'function') {
       panel.style.maxHeight = Math.max(110, Math.min(365, upwards ? rect.top - 16 : bottomSpace)) + 'px';
       panel.style.top = upwards ? 'auto' : (rect.bottom + 6) + 'px';
       panel.style.bottom = upwards ? (innerHeight - rect.top + 6) + 'px' : 'auto';
-      panel.showPopover();
       optionButtons.forEach((button, position) => button.setAttribute('aria-pressed', String(position === select.selectedIndex)));
     });
     window.addEventListener('resize', () => { if (panel.matches(':popover-open')) panel.hidePopover(); });
