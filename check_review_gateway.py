@@ -15,10 +15,10 @@ from urllib.parse import urlencode
 
 
 ROOT = Path(__file__).resolve().parent
-ORIGIN = 'https://review.example.test'
+ORIGIN = 'https://linjing-collect.app.workbuddy.host'
 
 
-def test_gateway(port):
+def test_gateway(port, local_only=False):
     def request(path, fields=None, origin=ORIGIN, expected=200):
         headers = {'Host': '127.0.0.1'}
         if fields:
@@ -32,12 +32,12 @@ def test_gateway(port):
 
     request('/healthz')
     page = request('/?view=homes')
-    assert '用 DeepSeek 解析' in page and '全部 <strong>753</strong>' in page
+    assert ('用 DeepSeek 解析' in page) != local_only and '全部 <strong>753</strong>' in page
     token = re.search(r'name="token" value="([^"]+)"', page)[1]
     fields = dict(token=token, parser='deepseek', question='1公里内有银行，3公里内有ATM，参考价不超过5万')
     request('/natural-homes', fields, origin='https://other.example.test', expected=403)
     request('/natural-homes', dict(fields, token='invalid'), expected=403)
-    for parser, phrase in [('deepseek', 'DeepSeek 解析 ·'), ('local', '本地规则解析 ·')]:
+    for parser, phrase in [('deepseek', '已用本地规则解析 ·' if local_only else 'DeepSeek 解析 ·'), ('local', '本地规则解析 ·')]:
         result = request('/natural-homes', dict(fields, parser=parser))
         assert phrase in result
         link = re.search(r'href="([^"]+)#home-results">确认并查找', result)[1]
@@ -45,7 +45,7 @@ def test_gateway(port):
     assert '确认并查找' not in request('/?view=homes')
 
 
-def main():
+def main(guarded=False):
     rules = (ROOT / '.dockerignore').read_text().splitlines()
     assert rules[0] == '**'
     with TemporaryDirectory() as tmp:
@@ -63,23 +63,40 @@ def main():
             with closing(sqlite3.connect(str(target))) as copy:
                 db.backup(copy)
         env = {k:v for k,v in os.environ.items() if not k.startswith(('LJ_', 'DEEPSEEK_', 'PYTHON'))}
-        env.update(LJ_DB=str(target), LJ_PUBLIC_HOSTS='review.example.test', LJ_TRUST_PROXY='1',
+        env.update(LJ_DB=str(target), LJ_PUBLIC_HOSTS=ORIGIN.split('//')[1], LJ_TRUST_PROXY='1',
                    LJ_ADMIN_CODE=secrets.token_urlsafe(24), LJ_NATURAL_SEARCH='1',
                    LJ_DEEPSEEK_API_KEY='offline-test', PORT='0', PYTHONIOENCODING='utf-8')
         # Only the external model is stubbed. Bind to loopback even in proxy mode.
         script = ("import demo_web, run_pilot; demo_web.parse_deepseek = lambda q,k: "
                   "dict(bank_radius=1000, atm_radius=3000, price_max=50000); run_pilot.main()")
+        if guarded:
+            import socket
+            with socket.socket() as sock:
+                sock.bind(('127.0.0.1', 0))
+                env['PORT'] = str(sock.getsockname()[1])
+            for name in ('backup_linjing.py', 'start_longgang_review.py'):
+                shutil.copyfile(ROOT / name, folder / name)
+            script = ("import os, pathlib, demo_web, start_longgang_review as app; "
+                      "app.DATABASE = pathlib.Path(os.environ['LJ_DB']); "
+                      "app.start_server = lambda db,port,host: demo_web.start_server(db,port=port); "
+                      "app.main()")
+            env.pop('LJ_NATURAL_SEARCH')
         with subprocess.Popen([sys.executable, '-B', '-c', script], cwd=folder, env=env,
                               stdout=subprocess.PIPE, encoding='utf-8') as proc:
             try:
-                assert '龙岗区交接库' in proc.stdout.readline()
+                first = proc.stdout.readline()
+                if guarded:
+                    assert 'sha256' in first and 'integrity' in first
+                else:
+                    assert '龙岗区交接库' in first
                 port = int(re.search(r'127\.0\.0\.1:(\d+)', proc.stdout.readline())[1])
-                test_gateway(port)
+                test_gateway(port, guarded)
             finally:
                 proc.terminate()
                 proc.wait(timeout=10)
-    print('PASS clean COPY layout, proxy origin, CSRF, anonymous model stub and local filters: 33')
+    print('PASS proxy origin, CSRF, 33 results:', 'guarded local only' if guarded else 'model stub')
 
 
 if __name__ == '__main__':
     main()
+    main(guarded=True)
