@@ -780,15 +780,25 @@ button.text-btn:hover{color:#132e23}
 .directory-summary span{margin-left:auto;font-size:13px;color:#63726a}
 .directory-list{border-radius:16px;background:white;border:1px solid var(--line);overflow:hidden}
 .directory-list>ul{list-style:none;padding:0}
-.natural-homes{margin:0 0 18px;padding:20px 24px;background:#fff;border:1px solid #dce6ea;border-radius:16px}
-.natural-homes h2{margin:0 0 12px;font-size:1.25rem}
-.natural-homes label,.natural-homes small{display:block;color:#405466}
-.natural-input{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:8px 0}
-.natural-input textarea{min-width:0;flex:1 1 280px;resize:vertical}
-.natural-homes ul{display:flex;flex-wrap:wrap;gap:8px;padding:0;list-style:none}
+.natural-homes{margin:0 0 18px;padding:18px 20px;background:#fff;border:1px solid #dce6ea;border-radius:14px}
+.natural-homes h2{margin:0 0 10px;font-size:1.125rem}
+.natural-homes .natural-form{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:start;gap:8px 10px;margin:0}
+.natural-form textarea{width:100%;min-width:0;min-height:44px;max-height:108px;box-sizing:border-box;
+  field-sizing:content;resize:vertical;padding:10px 12px;font:inherit;line-height:1.5}
+.natural-actions{display:flex;flex-wrap:wrap;gap:8px}
+.natural-actions button,.natural-feedback .btn-primary{min-height:44px;margin:0;white-space:nowrap}
+.natural-form small{grid-column:1/-1;margin:0;color:#405466}
+.natural-homes ul{display:flex;flex-wrap:wrap;gap:8px;margin:8px 0 0;padding:0;list-style:none}
 .natural-homes li{padding:5px 10px;border-radius:8px;background:#e9f0f7;color:#1c496d;overflow-wrap:anywhere}
-.natural-feedback,.natural-applied{border-top:1px solid #dce6ea;margin:16px 0 0;padding-top:12px}
-.natural-applied p{margin-bottom:0;color:#405466}
+.natural-feedback,.natural-applied{border-top:1px solid #dce6ea;margin:12px 0 0;padding-top:12px}
+div.natural-feedback{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:10px}
+.natural-applied p{margin:8px 0 0;color:#405466}
+@media(max-width:600px){
+  .natural-homes{padding:14px}
+  .natural-homes .natural-form,div.natural-feedback{grid-template-columns:1fr}
+  .natural-actions button{flex:1}
+  .natural-feedback .btn-primary{justify-self:stretch;justify-content:center}
+}
 .directory-row{display:grid;grid-template-columns:minmax(0,1fr) 9% 9% 15% 172px;align-items:center;gap:12px;padding:17px 24px;border-bottom:1px solid #e9edea}
 .directory-labels{padding-block:12px;background:#edf2ef;color:#52675c;font-size:13px;font-weight:500}
 .directory-labels span:last-child{text-align:center}

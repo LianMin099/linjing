@@ -795,11 +795,11 @@ def natural_home_panel(token, preview, conditions):
         buttons += '<button type="submit" name="parser" value="deepseek" class="btn-secondary">用 DeepSeek 解析</button>'
         hint = '<small>仅点「用 DeepSeek 解析」时发送这句话，请勿输入个人信息。</small>'
     else:
-        hint = '<small>当前使用本地规则解析。可同时指定银行、ATM 的不同距离。</small>'
+        hint = '<small>本地解析支持小区名、银行与 ATM 的距离和历史参考价。</small>'
     feedback = ''
     if proposed:
         link = '/?' + urlencode(dict(view='homes', **proposed)) + '#home-results'
-        feedback = ('<div class="natural-feedback"><strong>%s · 请确认筛选条件</strong><ul>%s</ul>'
+        feedback = ('<div class="natural-feedback"><div><strong>%s · 请确认筛选条件</strong><ul>%s</ul></div>'
                     '<a class="btn-primary" href="%s">确认并查找</a></div>' %
                     (escape(preview['method']), home_condition_labels(proposed), escape(link)))
     elif preview.get('message'):
@@ -807,10 +807,10 @@ def natural_home_panel(token, preview, conditions):
     applied = ('<div class="natural-applied"><strong>已应用条件</strong><ul>' + home_condition_labels(conditions) +
                '</ul><p>距离按已收录地点的参考坐标估算。参考价为 2021-02-08 官方历史参考价，缺失值不参加价格筛选。</p></div>') if conditions else ''
     return ('<section class="natural-homes" aria-labelledby="natural-homes-title"><h2 id="natural-homes-title">一句话找小区</h2>'
-            '<form method="post" action="/natural-homes"><input type="hidden" name="token" value="%s">'
-            '<label for="home-question">你想找什么样的小区？</label><div class="natural-input">'
-            '<textarea id="home-question" name="question" rows="2" maxlength="%d" required autocomplete="off" '
-            'placeholder="例如 3 公里内有 ATM，参考价不超过 5 万">%s</textarea>%s</div>%s</form>%s%s</section>'
+            '<form class="natural-form" method="post" action="/natural-homes"><input type="hidden" name="token" value="%s">'
+            '<textarea id="home-question" name="question" aria-label="用一句话描述查询条件" rows="1" '
+            'maxlength="%d" required autocomplete="off" placeholder="例如 3 公里内有 ATM，参考价不超过 5 万">'
+            '%s</textarea><div class="natural-actions">%s</div>%s</form>%s%s</section>'
             % (escape(token), MAX_QUESTION, escape(preview.get('question', '')), buttons, hint, feedback, applied))
 
 
