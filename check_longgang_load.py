@@ -3,6 +3,11 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from http.client import HTTPConnection
 import os
+import statistics
+import json
+import re
+from html import unescape
+from urllib.parse import parse_qsl, urlsplit
 from pathlib import Path
 import sqlite3
 from threading import Thread, Event
@@ -31,11 +36,23 @@ def check(server):
 
     paths = ['/', '/?view=homes', '/?view=statistics'] * 20
     with ThreadPoolExecutor(max_workers=10) as pool:
-        start = perf_counter()
-        times = sorted(t for t,_ in pool.map(request, paths))
-        print('60 requests, 10 workers: %.2fs p95 %.3fs max %.3fs' %
-              (perf_counter()-start, times[56], times[-1]))
+        runs = []
+        for _ in range(3):
+            start = perf_counter()
+            times = sorted(t for t,_ in pool.map(request, paths))
+            runs.append(perf_counter()-start)
+            print('60 requests, 10 workers: %.2fs p95 %.3fs max %.3fs' %
+                  (runs[-1], times[56], times[-1]))
+        print("Median %.2fs" % statistics.median(runs))
 
+
+        assert len(server.public_pages) == 3
+        with server.app_lock:
+            server.db.execute("UPDATE places SET name='缓存复核' WHERE name='中海康城花园'")
+            server.db.commit()
+        assert '缓存复核' in request('/')[1]
+        request('/?view=homes&q=test')
+        assert len(server.public_pages) == 3
 
         entered, release = Event(), Event()
 
@@ -67,6 +84,22 @@ def check(server):
             server.model_calls[0] -= 61
             assert '确认并查找' not in ask('生活方便')
             assert mock.call_count == 11
+        evidence = Path(__file__).with_name('docs') / 'model28.jsonl'
+        cases = evidence.read_text('utf8').splitlines()
+        assert len(cases) == 28
+        for line in cases:
+            number, question, expected, observed, online = json.loads(line)
+            server.model_calls.clear()
+            with patch.object(web, 'parse_deepseek', return_value=observed,
+                              side_effect=None if online else ValueError()):
+                page = ask(question)
+            link = re.search(r'href="([^"]+#home-results)">确认并查找', page)
+            result = None
+            if link:
+                pairs = parse_qsl(urlsplit(unescape(link[1])).query)
+                result = {k: v if k == 'q' else int(v) for k, v in pairs if k != 'view'}
+            assert result == expected, (number, expected, result)
+        print('PASS 28 recorded UI outcomes replayed through HTTP')
         print('PASS slow model, busy, timeout, clarification, rolling quota and recovery')
 
 

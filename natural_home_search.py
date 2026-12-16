@@ -99,6 +99,22 @@ def parse_local(question, known_names=()):
     return validate_conditions(conditions)
 
 
+def check_model_conditions(question, values, names):
+    """Keep the model from silently dropping or inventing supported constraints."""
+    text = normalize(question)
+    if (('参考价' in text) != bool({'price_min', 'price_max'} & values.keys())
+            or re.search(r'(?<!参考)价格|现价|市价|房价|挂牌价|小学排名|没有银行|没有ATM|银行或ATM|ATM或银行', text)
+            or re.search(r'参考价[0-9.]+万(?:到|至|~|-)[0-9.]+(?![0-9.万])', text)):
+        raise ValueError(CLARIFY)
+    try:
+        local = parse_local(question, names)
+    except ValueError:
+        return values
+    if local != values:
+        raise ValueError(CLARIFY)
+    return values
+
+
 def price_amount(value, unit):
     amount = Decimal(value) * (10000 if unit else 1)
     if amount != amount.to_integral_value() or not 0 < amount <= 9999999:
@@ -110,7 +126,7 @@ SYSTEM_PROMPT = """将中文小区查询提取为 json，键仅限 q, bank_radiu
 q 只能是用户输入的小区名；银行/独立ATM存在条件用各自直线半径，距离只能是500、1000、2000、3000米。
 价格仅支持用户明确请求的历史参考价，换算为元/平方米整数，上下限为包含关系，缺少的字段不输出。
 含其他配套、实时价格、未知距离、多个名称、排除条件、任一条件歧义或不支持、无有效条件时只返回 {"needs_clarification":true}。
-不要补写条件，不要回答问题，不要输出库存、价格、评论或个人资料。示例：3公里内有ATM，1公里内有银行，参考价不超过5万 → {"atm_radius":3000,"bank_radius":1000,"price_max":50000}。"""
+仅写“价格”不算参考价。参考价5万至6万应输出 {"price_min":50000,"price_max":60000}。同一设施多个距离取最小值。不要补写条件，不要回答问题，不要输出库存、价格、评论或个人资料。示例：3公里内有ATM，1公里内有银行，参考价不超过5万 → {"atm_radius":3000,"bank_radius":1000,"price_max":50000}。"""
 
 
 class NoRedirect(HTTPRedirectHandler):

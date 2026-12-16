@@ -22,7 +22,7 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 import webbrowser
 
 from map_config import load_config
-from natural_home_search import RADII as QUERY_RADII, MAX_QUESTION, nearby_query, parse_deepseek, parse_local
+from natural_home_search import RADII as QUERY_RADII, MAX_QUESTION, check_model_conditions, nearby_query, parse_deepseek, parse_local
 from live_map import map_widget, proxy_response
 from import_places import has_longgang_handoff, source_link
 from ui_assets import icon, shell, PUBLIC, ADMIN, ADMIN_HINTS
@@ -1529,13 +1529,6 @@ def pilot_page(db, token, radius, notice, is_admin, filters, map_config=None, st
     default = next((row for row in communities if row['name'] == '中海康城花园'), communities[0]) if district else communities[0]
     community = next((row for row in communities if str(row['id']) == filters['community']), default)
     kind = filters['kind']
-    options = ''.join(f'<option value="{r}"{" selected" if r == radius else ""}>{r} 米</option>' for r in RADII)
-    community_options = ''.join(
-        f'<option value="{row["id"]}"{" selected" if row["id"] == community["id"] else ""}>{escape(row["name"])}</option>'
-        for row in communities
-    )
-    kind_options = ''.join(f'<option value="{key}"{" selected" if key == kind else ""}>{label}</option>'
-                           for key, label in PLACE_TYPES.items())
     view = filters.get('view','explore')
     if view in ADMIN and not is_admin:
         view = 'signin'
@@ -1591,6 +1584,7 @@ class LocalDemoServer(ThreadingHTTPServer):
         self.app_lock = Lock()
         self.natural_slot = BoundedSemaphore(1)
         self.model_calls = deque()
+        self.public_pages = {}
         self.connections = BoundedSemaphore(24)
         super().__init__(address, handler)
 
@@ -1722,10 +1716,25 @@ class DemoHandler(BaseHTTPRequestHandler):
             self.send_header('Cache-Control','no-store')
             self.end_headers()
             return
-        content = (pilot_page(self.server.db, self.server.token, radius, notice, self.is_admin(), filters or pilot_filters({}), self.server.map_config, status, natural) if self.server.pilot
-
-                   else page(self.server.db, self.server.token, radius, searched, notice))
-        body = content.encode('utf-8')
+        admin = self.is_admin() if self.server.pilot else False
+        cacheable = (self.server.pilot and self.command == 'GET' and status == 200
+                     and not admin and not notice and not natural
+                     and self.path in ('/', '/?view=homes', '/?view=statistics'))
+        body = None
+        if cacheable:
+            db = self.server.db
+            # total_changes covers our connection, data_version covers other writers.
+            revision = (db.total_changes, db.execute('PRAGMA data_version').fetchone()[0])
+            cached = self.server.public_pages.get(self.path)
+            if cached and cached[0] == revision and cached[1] > time.monotonic():
+                body = cached[2]
+        if body is None:
+            content = (pilot_page(self.server.db, self.server.token, radius, notice, admin,
+                                  filters or pilot_filters({}), self.server.map_config, status, natural)
+                       if self.server.pilot else page(self.server.db, self.server.token, radius, searched, notice))
+            body = content.encode('utf-8')
+            if cacheable:
+                self.server.public_pages[self.path] = (revision, time.monotonic() + 15, body)
         self.send_response(status)
         self.send_header('Content-Type', 'text/html; charset=utf-8')
         self.send_header('Content-Length', str(len(body)))
@@ -1893,7 +1902,8 @@ class DemoHandler(BaseHTTPRequestHandler):
                         preview['message'] = '本分钟在线解析次数已用完。可直接点「解析条件」使用本地查询，或稍后重试。'
                     else:
                         calls.append(now)
-                        preview.update(method='DeepSeek 解析', conditions=parse_deepseek(question, key))
+                        values = check_model_conditions(question, parse_deepseek(question, key), names)
+                        preview.update(method='DeepSeek 解析', conditions=values)
                 except (OSError, HTTPException, ValueError, TypeError, KeyError, IndexError, RecursionError):
                     preview['message'] = '在线解析未能确认条件。请写明名称、距离或历史参考价，或用下方筛选。'
                 finally:
