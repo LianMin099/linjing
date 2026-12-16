@@ -9,6 +9,7 @@ from collection_jobs import create_upload_job, ensure_tables, review_candidate
 from demo_web import pilot_page, pilot_filters, numeric_home_value, home_matches
 from import_places import import_dataset, validate_dataset
 from linjing_db import connect
+from migrate_longgang import file_hash, migrate, read_only
 
 
 def main():
@@ -109,6 +110,47 @@ def verify_reference_price_dates():
         print('通过：参考价发布日期优先使用原始字段，旧记录仅解析括号内的日期。金额与备注中的年份不计入。')
 
 
+def verify_migration_copy():
+    sample = json.loads((Path(__file__).parent / 'samples/pilot_osm.json').read_text(encoding='utf-8'))
+    old = next(row for row in sample['places'] if row['kind'] == 'community')
+    extra = dict(old, source_id='way/99999', name='隔离迁移新增样本')
+    old_update = dict(old, name='来源的新名称', longitude=old['longitude'] + 0.0001,
+                      address='来源的新地址', avg_price='42000元/㎡（2021-02-08 官方二手住房成交参考价）')
+    with TemporaryDirectory(prefix='linjing-migration-') as directory:
+        backup = Path(directory) / 'backup.sqlite'
+        output = Path(directory) / 'migration.sqlite'
+        with closing(connect(backup)) as db:
+            import_dataset(db, *validate_dataset(sample))
+            ensure_tables(db)
+            create_upload_job(db, dict(sample, places=[extra]))
+            before = db.execute('SELECT * FROM places WHERE name=?', (old['name'],)).fetchone()
+            candidate = tuple(db.execute('SELECT * FROM collection_candidates').fetchone())
+        digest = file_hash(backup)
+        metadata, rows = validate_dataset(dict(sample, places=[old_update, extra]))
+        evidence = {row[0]: (row[0], sample['source_url'], 'ODbL-1.0',
+                             '2026-12-16T00:00:00Z', '{}', '{}') for row in rows}
+        batches = [(metadata, rows, evidence)]
+        assert migrate(backup, output, batches)['added'] == 1
+        migrated = file_hash(output)
+        assert migrate(backup, output, batches)['added'] == 0
+        assert file_hash(backup) == digest and file_hash(output) == migrated
+        with closing(read_only(output)) as db:
+            db.row_factory = sqlite3.Row
+            after = db.execute('SELECT * FROM places WHERE id=?', (before['id'],)).fetchone()
+            protected = ('name', 'address', 'longitude', 'latitude', 'version', 'updated_at')
+            assert all(after[key] == before[key] for key in protected)
+            assert after['avg_price'] == old_update['avg_price']
+            assert tuple(db.execute('SELECT * FROM collection_candidates').fetchone()) == candidate
+            assert db.execute('SELECT COUNT(*) FROM place_import_evidence').fetchone()[0] == 2
+        try:
+            migrate(backup, backup, batches)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError('迁移禁止覆盖输入备份')
+        print('通过：迁移另建副本、保留地点身份及候选、补空白资料，重跑零写入。')
+
+
 def verify_reviewed_expansion():
     from run_pilot import seed_reviewed_expansion
     from linjing_db import latest_verifications
@@ -172,5 +214,6 @@ def verify_existing_pilot():
 if __name__ == '__main__':
     main()
     verify_reference_price_dates()
+    verify_migration_copy()
     verify_reviewed_expansion()
     verify_existing_pilot()

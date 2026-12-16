@@ -11,11 +11,13 @@ from linjing_db import connect, distance_m, BANK_FIELDS, COMMUNITY_FIELDS, PLACE
 
 
 LONGGANG_SCOPE = 'longgang-handoff'
+LONGGANG_MIGRATION_SCOPE = 'longgang-migration'
 
 
 def has_longgang_handoff(db):
     return bool(db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='database_scope'").fetchone()
-                and db.execute("SELECT 1 FROM database_scope WHERE name=?", (LONGGANG_SCOPE,)).fetchone())
+                and db.execute("SELECT 1 FROM database_scope WHERE name IN (?,?)",
+                               (LONGGANG_SCOPE, LONGGANG_MIGRATION_SCOPE)).fetchone())
 
 
 def required_text(record, field):
