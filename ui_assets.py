@@ -112,6 +112,103 @@ if(atlas){
     if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)dialog.close();
   }));
 }
+// The original select keeps the form field and remains usable without popover support.
+if (typeof HTMLElement.prototype.showPopover === 'function') {
+  document.querySelectorAll('.finder .filters select').forEach((select, index) => {
+    const searchable = select.name === 'community';
+    const options = Array.from(select.options);
+    const trigger = document.createElement('button');
+    const panel = document.createElement('div');
+    const list = document.createElement('div');
+    const display = document.createElement('span');
+    const search = searchable ? document.createElement('input') : null;
+    trigger.className = 'map-picker-trigger';
+    trigger.type = 'button';
+    trigger.setAttribute('aria-expanded', 'false');
+    panel.id = 'map-picker-' + index;
+    trigger.setAttribute('aria-controls', panel.id);
+    trigger.append(display);
+    const renderTrigger = () => {
+      display.textContent = select.selectedOptions[0].text;
+      trigger.setAttribute('aria-label', select.getAttribute('aria-label') + '：' + display.textContent);
+    };
+    renderTrigger();
+    panel.className = 'map-picker-menu';
+    panel.setAttribute('popover', 'auto');
+    list.className = 'map-picker-options';
+    if (search) {
+      search.type = 'search';
+      search.placeholder = '搜索小区名称';
+      search.setAttribute('aria-label', '搜索小区名称');
+      panel.append(search);
+    }
+    panel.append(list);
+    const optionButtons = [];
+    options.forEach(option => {
+      const item = document.createElement('button');
+      item.type = 'button';
+      item.textContent = option.text;
+      item.setAttribute('aria-pressed', String(option.selected));
+      item.addEventListener('click', () => {
+        const changed = select.value !== option.value;
+        select.value = option.value;
+        renderTrigger();
+        panel.hidePopover();
+        trigger.focus();
+        if (changed) select.dispatchEvent(new Event('change', {bubbles:true}));
+      });
+      optionButtons.push(item);
+      list.append(item);
+    });
+    const empty = document.createElement('p');
+    empty.hidden = true;
+    empty.textContent = '没有匹配的小区';
+    list.append(empty);
+    if (search) search.addEventListener('input', () => {
+      const query = search.value.trim().toLowerCase();
+      optionButtons.forEach((button, position) => {
+        button.hidden = !options[position].text.toLowerCase().includes(query);
+      });
+      empty.hidden = optionButtons.some(button => !button.hidden);
+    });
+    panel.addEventListener('keydown', event => {
+      if (!['ArrowDown', 'ArrowUp'].includes(event.key)) return;
+      event.preventDefault();
+      const visible = optionButtons.filter(button => !button.hidden);
+      const current = visible.indexOf(document.activeElement);
+      if (visible.length) {
+        const next = current < 0 ? 0 : (current + (event.key === 'ArrowDown' ? 1 : -1) + visible.length) % visible.length;
+        visible[next].focus();
+      }
+    });
+    panel.addEventListener('toggle', () => {
+      const isOpen = panel.matches(':popover-open');
+      trigger.setAttribute('aria-expanded', String(isOpen));
+      if (!isOpen) return;
+      if (search) search.focus();
+      else optionButtons[select.selectedIndex].focus();
+    });
+    trigger.addEventListener('click', () => {
+      if (panel.matches(':popover-open')) { panel.hidePopover(); return; }
+      if (search) { search.value = ''; search.dispatchEvent(new Event('input')); }
+      const rect = (searchable ? trigger.closest('label') || trigger : trigger).getBoundingClientRect();
+      const width = Math.min(innerWidth - 24, searchable ? Math.max(240, rect.width) : Math.max(138, rect.width));
+      const bottomSpace = innerHeight - rect.bottom - 12;
+      const upwards = bottomSpace < 160 && rect.top > bottomSpace;
+      panel.style.width = width + 'px';
+      panel.style.left = Math.max(12, Math.min(rect.left, innerWidth - width - 12)) + 'px';
+      panel.style.maxHeight = Math.max(110, Math.min(365, upwards ? rect.top - 16 : bottomSpace)) + 'px';
+      panel.style.top = upwards ? 'auto' : (rect.bottom + 6) + 'px';
+      panel.style.bottom = upwards ? (innerHeight - rect.top + 6) + 'px' : 'auto';
+      panel.showPopover();
+      optionButtons.forEach((button, position) => button.setAttribute('aria-pressed', String(position === select.selectedIndex)));
+    });
+    window.addEventListener('resize', () => { if (panel.matches(':popover-open')) panel.hidePopover(); });
+    select.hidden = true;
+    select.after(trigger);
+    document.body.append(panel);
+  });
+}
 const feedbackDraft = document.getElementById('feedback-draft');
 if (feedbackDraft) {
   const draft = JSON.parse(feedbackDraft.textContent);
@@ -975,4 +1072,79 @@ main{padding:16px 12px 30px}
 @media(max-width:900px){
   .v-explore .finder,.v-explore .canvas{border-radius:14px}
 }
+
+/* Map choices use the same form values as their native controls. */
+.finder .filters .map-picker-trigger{
+  display:flex;align-items:center;justify-content:space-between;gap:8px;
+  grid-column:auto;min-width:0;width:100%;height:34px;min-height:34px;
+  padding:5px 8px;border:1px solid #dfe8e2;border-radius:8px;
+  color:#223b32;background:#f4f7f5;font-size:13px;font-weight:600;text-align:left
+}
+.finder .filters label .map-picker-trigger{background:transparent;border:0;padding-inline:0;height:40px;flex:1;font-size:14px}
+.finder .filters .map-picker-trigger span{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.map-picker-trigger::after{content:'';width:7px;height:7px;border-right:1.5px solid currentColor;border-bottom:1.5px solid currentColor;transform:rotate(45deg);margin:0 2px 4px;flex:none}
+.finder .filters .map-picker-trigger[aria-expanded=true]{background:#e6efe9}
+.map-picker-menu{position:fixed;inset:auto;margin:0;padding:7px;overflow:auto;overscroll-behavior:contain;
+  color:#18382c;background:white;border:1px solid #d2e1d8;border-radius:12px;box-shadow:0 16px 40px #112c2a36}
+.map-picker-menu input{position:sticky;top:0;min-height:36px;margin-bottom:5px;background:#f6f9f7}
+.map-picker-options{display:grid;gap:2px}
+.map-picker-options button{justify-content:space-between;background:white;color:#19382d;border:0;min-height:37px;padding:6px 9px;text-align:left;font-weight:500}
+.map-picker-options button:hover,.map-picker-options button[aria-pressed=true]{background:#e9f3ee;color:#134636}
+.map-picker-options button[aria-pressed=true]::after{content:'✓';margin-left:8px;flex:none}
+.map-picker-options p{padding:6px 9px}
+@media(max-width:420px){.finder .filters .map-picker-trigger{font-size:12px;padding-inline:5px;gap:5px}}
+
+/* Feedback workspace. Keep the choice, form, and status in reading order. */
+.v-feedback{background:#f3f6fa}
+.v-feedback main{max-width:1130px}
+.feedback-header{display:flex;align-items:center;justify-content:space-between;gap:14px}
+.feedback-header h1{font-size:clamp(25px,3vw,38px);letter-spacing:-.025em}
+.feedback-header p{margin:3px 0 0}
+.feedback-header>a{display:flex;gap:8px;align-items:center;border:1px solid #d0dce7;
+  background:#fff;padding:8px 11px;border-radius:8px;font-weight:650;white-space:nowrap}
+.feedback-counts{font-size:13px;color:#4c6277;padding:11px 0 14px;margin-bottom:12px;border-bottom:1px solid #d2dfeb}
+.feedback-counts span{padding:0 5px}
+.page-feedback .feedback-layout{grid-template-columns:minmax(0,1fr) minmax(216px,29%);gap:18px}
+.page-feedback .feedback-card{padding:0;border-radius:14px;overflow:hidden}
+.page-feedback .fb-tabs{padding:7px;border:0;background:#e9eff6;gap:4px}
+.page-feedback .fb-tabs label{grid-template-columns:auto 1fr;min-height:50px;padding:7px 10px;border-radius:8px;gap:7px}
+.page-feedback .fb-tabs label .icon{width:16px;height:16px}
+.page-feedback .fb-tabs label small{display:block;margin-top:2px;line-height:1.2}
+.page-feedback #fb-address:checked~.fb-tabs [for=fb-address],
+.page-feedback #fb-closure:checked~.fb-tabs [for=fb-closure],
+.page-feedback #fb-missing:checked~.fb-tabs [for=fb-missing]{background:white;color:#194976;box-shadow:0 1px 4px #28456516}
+.page-feedback .fb-panel{padding:17px 20px}
+.page-feedback .fb-panel-head h2{font-size:21px}
+.page-feedback .selected-place-preview{margin:0;border:1px solid #dce6f1;border-left:3px solid #47739b;border-radius:8px;background:#f2f7fc}
+.page-feedback .selected-place-preview .preview-address{margin:4px 0 0}
+.page-feedback .field-label .hint{display:inline;margin-left:5px}
+.page-feedback .fb-form textarea{min-height:72px}
+.page-feedback .fb-submit-row{padding-top:10px;border-top:1px solid #e6edf5}
+.page-feedback .steps-card{background:#fff;border:1px solid #dce4eb;border-radius:12px}
+.page-feedback .step-list{padding-left:16px;margin-block:12px}
+.page-feedback .step-list p{font-size:13px;color:#4d6278;margin:3px 0 7px}
+.page-feedback .steps-card a{border-top:1px solid #e5ecf3;padding-top:10px;display:block;font-weight:650}
+.feedback-record-heading{padding-top:18px;scroll-margin-top:16px}
+.feedback-record-heading p{margin:4px 0 0}
+.page-feedback .feedback-records{margin-top:10px;grid-template-columns:1fr 1fr}
+.page-feedback .feedback-records .surface{border-radius:12px}
+@media(max-width:700px){
+  .feedback-header{align-items:start}
+  .feedback-header>a{padding:6px 8px;font-size:12px}
+  .feedback-header p{font-size:13px}
+  .page-feedback .feedback-layout,.page-feedback .feedback-records{grid-template-columns:1fr}
+  .page-feedback .fb-panel{padding:15px 12px}
+  .page-feedback .fb-tabs label{min-height:41px;padding:6px}
+  .page-feedback .fb-tabs label small{display:none}
+}
+
+/* Keep the radio controls keyboard-accessible without duplicating their labels. */
+.page-feedback input.fb-tab-input{
+  position:absolute;inline-size:1px;block-size:1px;min-height:0;
+  margin:0;padding:0;border:0;opacity:0;clip-path:inset(50%)
+}
+.page-feedback .field-label{display:block}
+.page-feedback .field-label .req{margin-left:4px}
+.map-picker-menu input:focus-visible{outline:2px solid #4c856d;outline-offset:-2px}
+.v-explore .map-picker-trigger:focus-visible{outline:2px solid #4c856d}
 """
