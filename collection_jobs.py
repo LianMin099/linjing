@@ -105,9 +105,7 @@ def priority_due_regions(db):
     now = datetime.now(timezone.utc)
     result = []
     allowed = eligible_campus_regions(db)
-    for region in priority_queue(db):
-        if allowed is not None and region['id'] not in allowed:
-            continue
+    for region in priority_queue(db, allowed):
         interval = 60 if region['feedback'] else 360 if region['searches'] >= 5 else 1440
         last = db.execute("""SELECT MAX(started_at) FROM collection_jobs
             WHERE provider='osm' AND target_community_id=?""", (region['id'],)).fetchone()[0]

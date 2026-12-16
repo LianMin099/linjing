@@ -1189,6 +1189,10 @@ main{padding:16px 12px 30px}
   position:absolute;inline-size:1px;block-size:1px;min-height:0;
   margin:0;padding:0;border:0;opacity:0;clip-path:inset(50%)
 }
+.finder .tune:has([name=bank_group]){display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
+.directory-search details>div:has([name=subdistrict]){grid-template-columns:repeat(3,minmax(0,1fr))}
+.directory-search details select{width:100%;min-height:42px}
+@media(max-width:700px){.directory-search details>div:has([name=subdistrict]){grid-template-columns:repeat(2,minmax(0,1fr))}}
 .reverse-homes [hidden]{display:none!important}
 .reverse-controls,.reverse-pages{display:flex;gap:8px;align-items:center;margin-top:12px}
 .reverse-controls input{min-width:0;flex:1}

@@ -148,6 +148,9 @@ def pilot_filters(fields):
         'page':positive('page','1'),
         'job_id':positive('job_id') if view=='candidates' else '',
         'q':fields.get('q',[''])[0].strip()[:60],
+        **{key: fields[key][0].strip()[:60] for key, screen in
+           (('subdistrict', 'homes'), ('bank_group', 'explore'))
+           if view == screen and fields.get(key, [''])[0].strip()},
         'category':category if category in ('bank','atm','community') else '',
         'job_state':fields.get('job_state',[''])[0] if fields.get('job_state',[''])[0] in ('pending','running','success','failed') else '',
         'history_page':positive('history_page','1'),
@@ -729,12 +732,13 @@ def queue_panel(db, hidden, filters):
         rows += '<tr><td data-label="小区名称"><strong>%s</strong></td><td data-label="查询">%s</td><td data-label="待核对">%s</td><td data-label="待处理反馈">%s</td><td data-label="优先分"><strong>%s</strong></td><td data-label="状态与间隔">%s<br><small>建议间隔 %d 小时</small></td><td data-label="操作">%s</td></tr>' % (
             escape(x['name']), x['searches'], x['unverified'], x['feedback'], x['score'], status, x['interval'] // 60, action)
     due_count = sum(1 for x in ranking if x['due'])
+    mode = '自动调度已开启' if os.environ.get('LJ_OSM_AUTO') == '1' else '自动调度已关闭，可手动采集'
     empty = '<tr><td colspan="7"><div class="empty">暂无需要核验的小区。</div></td></tr>'
     body = '<table><thead><tr><th>小区名称</th><th>查询</th><th>待核对</th><th>反馈</th><th>优先分</th><th>状态</th><th>操作</th></tr></thead><tbody>' + (rows or empty) + '</tbody></table>' + nav
     return ('<p class="page-lead">不知道先核实哪里？队列按小区查询热度、未核对设施数和待处理反馈综合打分，管理员可直接触发某个到期区域或优先级最高的到期区域。</p>'
             '<section class="surface"><div class="queue-summary"><span class="due">已到期 %d 个区域</span><span>共 %d 个可采集区域参与排序</span></div>'
-            '<div class="row"><div><h2>优先核验队列</h2><p style="font-size:12.5px;color:var(--muted);margin:4px 0 0">按热度缩短建议间隔，分数相同时按名称排序。</p></div>'
-            '<form method="post" action="/collect-priority">' % (due_count, len(ranking)) + hidden + '<button type="submit">采集优先到期区域</button></form></div>'
+            '<div class="row"><div><h2>优先核验队列</h2><p>%s</p><p style="font-size:12.5px;color:var(--muted);margin:4px 0 0">常规 24 小时，累计查询满 5 次缩短为 6 小时，有待处理反馈时为 1 小时。</p></div>'
+            '<form method="post" action="/collect-priority">' % (due_count, len(ranking), mode) + hidden + '<button type="submit">采集优先到期区域</button></form></div>'
             + body +
             '<div class="queue-rule"><b>排序与采集规则：</b>优先分 = 查询次数 × 2 + 待核对设施数 + 待处理反馈 × 5。按热度缩短建议间隔；仅保留校园 3 公里内候选，至少间隔 5 分钟。自动任务每小时最多一项，积压达 60 条暂停。</div></section>')
 
@@ -835,6 +839,26 @@ def natural_home_panel(token, preview, conditions, relay=False):
             % (escape(token), MAX_QUESTION, escape(preview.get('question', '')), buttons, hint, feedback, applied))
 
 
+def evidence_filter(db, rows, filters, field, label, placeholder):
+    """Use only the original handoff labels; no geocoding or name inference."""
+    selected = filters.get(field, '')
+    condition = "p.kind='community'" if field == 'subdistrict' else "p.kind IN ('bank','atm')"
+    records = db.execute("SELECT p.id,e.record_json FROM places p LEFT JOIN place_import_evidence e "
+                         "ON e.place_id=p.id WHERE " + condition)
+    values = {pid: (json.loads(raw).get(field) or '').strip() if raw else '' for pid, raw in records}
+    options = [(key, key) for key in sorted(set(values.values()) - {''})]
+    if '' in values.values():
+        options.append(('_missing', '未标注'))
+    if selected:
+        rows = [row for row in rows if (values.get(row['id']) or '_missing') == selected]
+        if selected not in dict(options):
+            options.append((selected, '无匹配项'))
+    choices = ''.join('<option value="%s"%s>%s</option>' %
+                      (escape(key), ' selected' if selected == key else '', escape(text))
+                      for key, text in [('', placeholder)] + options)
+    return rows, '<select name="%s" aria-label="%s">%s</select>' % (field, label, choices)
+
+
 def home_directory(db, communities, filters, radius, token='', natural=None, relay=False):
     results = [row for row in communities if home_matches(row, filters) and matches(row, filters)]
     district = has_longgang_handoff(db)
@@ -843,12 +867,16 @@ def home_directory(db, communities, filters, radius, token='', natural=None, rel
                    if enabled and filters.get(kind + '_radius')}
     if constraints:
         results = nearby_home_filter(db, results, constraints)
+    area_input = ''
+    if district:
+        results, selector = evidence_filter(db, results, filters, 'subdistrict', '街道或社区', '全部区域')
+        area_input = '<label>街道 / 社区' + selector + '</label>'
     batch, navigation = paginate(results, filters, 'home_page')
     checks = latest_verifications(db)
     query = escape(filters.get('q', ''))
     fields = [('year_min', '最早建成年份'), ('year_max', '最晚建成年份'),
               ('price_min', '最低参考价（元/㎡）'), ('price_max', '最高参考价（元/㎡）')]
-    advanced = any(filters.get(key) for key, _ in fields)
+    advanced = bool(area_input and filters.get('subdistrict')) or any(filters.get(key) for key, _ in fields)
     inputs = ''.join('<label>%s<input type="number" min="1" max="9999999" name="%s" value="%s" placeholder="不限"></label>'
                      % (label, key, escape(filters.get(key, ''))) for key, label in fields)
     options = ''.join('<option value="%s"%s>%s内</option>' % (r, ' selected' if r == radius else '', ('%d 公里' % (r // 1000)) if r >= 1000 else ('%d 米' % r)) for r in RADII)
@@ -933,14 +961,14 @@ def home_directory(db, communities, filters, radius, token='', natural=None, rel
         <label class="search-input">%(search)s<span class="field-caption">按小区名称查找</span><input type="search" name="q" aria-label="小区名称" value="%(query)s" maxlength="60" placeholder="输入小区名称，例如：中海康城"></label>
         <div class="radius-field"><span class="field-caption">统计多远内的网点</span><select aria-label="周边范围" name="radius">%(options)s</select></div>
         <button type="submit">搜索小区</button>
-        <details%(open)s><summary>%(tune)s 补充资料筛选</summary><div>%(inputs)s<button type="submit">应用筛选</button></div>
+        <details%(open)s><summary>%(tune)s %(filter_title)s</summary><div>%(inputs)s<button type="submit">应用筛选</button></div>
           <small>按建成年份或参考价筛选只会匹配有该项资料的小区，缺失值不计为零。</small></details>
       </form></div>
       <div class="directory-summary" id="home-results">%(result_text)s%(reset)s<span>%(radius_label)s内已收录网点按直线距离统计，同一网点在同一小区只计一次</span></div>
       <div class="directory-list">%(listing)s%(navigation)s</div></div>''' % dict(
         area='龙岗区 · ' if district else '', total_communities=total_communities, search=icon('search'), query=query, options=options,
-        open=' open' if advanced else '', tune=icon('tune'), inputs=inputs, result_text=result_text, reset=reset,
-        assist=assist, preserved=preserved,
+        open=' open' if advanced else '', tune=icon('tune'), inputs=area_input + inputs, result_text=result_text, reset=reset,
+        assist=assist, preserved=preserved, filter_title='区域与资料筛选' if district else '补充资料筛选',
         radius_label=('%d 公里' % (radius // 1000)) if radius >= 1000 else ('%d 米' % radius),
         listing=listing, navigation=navigation)
 
@@ -1189,6 +1217,9 @@ def feedback_hub(db, hidden, community, communities, radius, kind, filters, toke
 def explore_page(db, token, radius, is_admin, filters, map_config, communities, community, inventory):
     kind = filters['kind']
     rows = [row for row in nearby_banks(db, community['id'], radius) if kind == 'all' or row['kind'] == kind]
+    group_input = ''
+    if has_longgang_handoff(db):
+        rows, group_input = evidence_filter(db, rows, filters, 'bank_group', '所属银行', '全部银行机构')
     order = filters.get('sort', 'distance')
     if order == 'name':
         rows.sort(key=lambda r: (r['name'], r['id']))
@@ -1271,6 +1302,8 @@ def explore_page(db, token, radius, is_admin, filters, map_config, communities, 
     empty_html = ''
     if not cards:
         empty_title = '这个范围内没有已收录的%s' % ('ATM' if kind == 'atm' else ('银行网点' if kind == 'bank' else '银行或 ATM'))
+        if group_input and filters.get('bank_group'):
+            empty_title = '当前范围内没有匹配该银行筛选条件的网点'
         widen = '/?' + urlencode(dict(community=community['id'], radius=3000, kind='all' if kind != 'all' else 'all'))
         other_kind = 'bank' if kind == 'atm' else ('atm' if kind == 'bank' else '')
         tips = '<p>可以试试扩大查询距离，或切换为「全部」网点类型。</p><a href="/?%s">查看 %s 内全部网点</a>' % (urlencode(dict(community=community['id'], radius=3000, kind='all')), '3 公里')
@@ -1325,7 +1358,7 @@ def explore_page(db, token, radius, is_admin, filters, map_config, communities, 
         <div class="tune">
           <select name="radius" aria-label="查询距离">%(radius_options)s</select>
           <select name="kind" aria-label="网点类型">%(kind_options)s</select>
-          <select name="sort" aria-label="排序">%(sort_options)s</select>
+          %(group_input)s<select name="sort" aria-label="排序">%(sort_options)s</select>
         </div>
       </form>
       <div class="modes"><div class="mode-tabs"><button id="saved-mode" type="button" aria-pressed="true">附近网点</button><button id="live-mode" type="button" aria-pressed="false" disabled title="需在线地图"><span class="live-dot"></span>高德实时</button></div>
@@ -1344,7 +1377,7 @@ def explore_page(db, token, radius, is_admin, filters, map_config, communities, 
       <button id="back-list" type="button" aria-label="返回网点列表">%(back)s 返回列表</button></section>
     %(dialog)s%(about)s</div>''' % dict(
         district_label='龙岗' if district else '已', homes=inventory.get('community', 0), banks=inventory.get('bank', 0), atms=inventory.get('atm', 0), pin=icon('pin'), community_options=community_options, radius_options=radius_options,
-        kind_options=kind_options, sort_options=sort_options, search=icon('search'), info=icon('info'),
+        kind_options=kind_options, group_input=group_input, sort_options=sort_options, search=icon('search'), info=icon('info'),
         chevron=icon('chevron'), count=caption_counts, split=caption_split,
         results=('<ul class="results-list">' + cards + '</ul>') if cards else '', empty=empty_html, nav=bank_nav,
         building=icon('grid'), community_name=escape(community['name']),

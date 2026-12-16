@@ -160,11 +160,13 @@ def record_query_interest(db, community_id):
     return True
 
 
-def priority_queue(db):
+def priority_queue(db, allowed=None):
     """按搜索需求和仍未核验的周边设施，列出人工更新顺序。"""
     checks = latest_verifications(db)
     rows = []
     for community in db.execute("SELECT id, name FROM places WHERE kind = 'community'"):
+        if allowed is not None and community['id'] not in allowed:
+            continue
         interest = db.execute('SELECT search_count FROM query_interests WHERE community_id = ?',
                               (community['id'],)).fetchone()
         searches = interest['search_count'] if interest else 0
