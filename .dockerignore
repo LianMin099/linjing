@@ -15,3 +15,7 @@
 
 !samples/finals_reviewed_osm.json
 !samples/finals_review_evidence.json
+!collect_longcheng.py
+!collect_public_notices.py
+!natural_home_search.py
+!samples/finals_community_addresses.json
