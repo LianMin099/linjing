@@ -624,9 +624,9 @@ def statistics_panel(db, communities, filters=None, radius=3000):
         measure = '仅统计已收录的独立 ATM 设备，不计银行网点'
     panel = '''
     <div class="page-stats">
-      <section class="page-hero"><div class="hero-copy"><span class="eyebrow">COVERAGE PULSE · 看整体覆盖，不查单个小区</span>
-        <h1>收录范围内，<span class="mark">多少小区够得着银行？</span></h1>
-        <p class="lead">统计全部 %(total)d 个已收录小区在不同直线距离内能否找到已收录的%(kind_phrase)s。想看某一个小区周边有哪些网点，请用「小区资料」或「探索周边」。</p></div>
+      <section class="page-hero"><div class="hero-copy"><span class="eyebrow">网点覆盖概览</span>
+        <h1>不同距离内，有多少小区能找到网点？</h1>
+        <p class="lead">比较不同距离下，全部 %(total)d 个小区有多少能找到已收录的%(kind_phrase)s。查单个小区请前往<a href="/?view=homes">小区资料</a>。</p></div>
         <div class="hero-facts"><div class="fact-bank"><strong>%(total)d</strong><span>纳入统计小区</span></div><div class="fact-home"><strong>%(hits)d</strong><span>1 公里内有覆盖</span></div></div></section>
       <div class="reach">
         <div class="reach-toolbar"><div class="reach-tools"><span class="reach-scope">收录口径：%(total)d 个小区 · %(scope)s</span>
@@ -801,9 +801,9 @@ def home_directory(db, communities, filters, radius):
         result_text = '全部 <strong>%d</strong> 个已收录小区' % len(results)
     return '''
     <div class="directory">
-      <section class="page-hero"><div class="hero-copy"><span class="eyebrow">COMMUNITY PROFILES · 先看资料，再决定去哪</span>
-        <h1>按名称找小区，<span class="mark">资料一目了然。</span></h1>
-        <p class="lead">输入小区名称，查看地址、已收录资料，以及周边一定距离内有几家银行、几台 ATM。点「看周边」可直接打开该小区的周边地图。</p></div>
+      <section class="page-hero"><div class="hero-copy"><span class="eyebrow">小区目录</span>
+        <h1>按名称查找小区</h1>
+        <p class="lead">搜小区名称，查看地址与周边银行、ATM 数量。点「看周边」打开地图。</p></div>
         <div class="hero-facts"><div class="fact-home"><strong>%(total_communities)d</strong><span>已收录小区</span></div></div></section>
       <div class="dir-search-card"><form class="directory-search" action="/" role="search"><input type="hidden" name="view" value="homes">
         <label class="search-input">%(search)s<span class="field-caption">按小区名称查找</span><input type="search" name="q" aria-label="小区名称" value="%(query)s" maxlength="60" placeholder="输入小区名称，例如：中海康城"></label>
@@ -1029,9 +1029,9 @@ def feedback_hub(db, hidden, community, communities, radius, kind, filters, toke
 
     page_html = (
         '<div class="page-feedback">'
-        + '<section class="page-hero"><div class="hero-copy"><span class="eyebrow">COMMUNITY FIX · 一起让街区更准确</span>'
-        + '<h1>发现不对？<span class="mark">告诉我们。</span></h1>'
-        + '<p class="lead">选一个地点提交地址纠错，或补充遗漏的银行和 ATM。每一条都会进入管理员待处理队列，处理状态都能在这里看到。</p></div>'
+        + '<section class="page-hero"><div class="hero-copy"><span class="eyebrow">地点资料维护</span>'
+        + '<h1>纠错与反馈</h1>'
+        + '<p class="lead">提交地址纠错、停业线索，或补充遗漏的网点。处理后可在本页查看状态。</p></div>'
         + '<div class="hero-facts"><div><strong>%d</strong><span>已收录网点</span></div><div><strong>%d</strong><span>待处理反馈</span></div></div></section>' % (total_places, pending_fb)
         + '<section class="feedback-layout"><div class="surface feedback-card">'
         + '<div class="fb-switcher">'
@@ -1048,7 +1048,7 @@ def feedback_hub(db, hidden, community, communities, radius, kind, filters, toke
         + '<section class="fb-panel" id="panel-closure" role="tabpanel"><div class="fb-panel-head"><h2>报告疑似停业</h2><p>选一个网点，告诉我们它为什么可能已经不在了。</p></div>' + closure_form + '</section>'
         + '<section class="fb-panel" id="panel-missing" role="tabpanel"><div class="fb-panel-head"><h2>补充银行或 ATM</h2><p>告诉我们哪个小区附近有遗漏的网点，管理员会核实后再决定是否入库。</p></div>' + missing_form + '</section>'
         + '</div></div></div>'
-        + '<div class="fb-side"><section class="steps-card"><h2>提交之后会发生什么？</h2><p>三步，心里有数。</p><ol class="step-list">'
+        + '<div class="fb-side"><section class="steps-card"><h2>提交后的处理流程</h2><ol class="step-list">'
         + '<li><b>1</b><div><strong>提交反馈</strong><p>选地点并写明依据，请只描述事实，不填个人联系方式。</p></div></li>'
         + '<li><b>2</b><div><strong>管理员核实</strong><p>地址纠错需审核；停业与补充线索会进入待处理队列。</p></div></li>'
         + '<li><b>3</b><div><strong>状态更新</strong><p>回到本页「站点动态」查看处理状态。审核通过后，查询结果才会采用新地址。</p></div></li>'
@@ -1189,9 +1189,9 @@ def explore_page(db, token, radius, is_admin, filters, map_config, communities, 
         return '<div class="%s"><strong>%s</strong><span>%s</span></div>' % (cls, value, label)
 
     return '''<div class="atlas">
-    <section class="explore-head"><div class="hero-copy"><span class="eyebrow">NEARBY · 街区金融地图</span>
-      <h1>先选小区，再找身边银行与 ATM。</h1>
-      <p class="lead">选定你关心的小区，调整距离和网点类型，立即查看已收录的银行、ATM 及其位置。第一次来？保持默认选项，点「查询已入库地点」即可。</p></div>
+    <section class="explore-head"><div class="hero-copy"><span class="eyebrow">街区金融地图 / NEARBY</span>
+      <h1>查找小区周边的银行与 ATM</h1>
+      <p class="lead">选择小区、距离和网点类型，地图与列表会同步更新。也可以直接按默认条件查询。</p></div>
       <div class="hero-facts">%(facts)s</div></section>
     <form class="filters filter-deck" action="/" method="get" aria-label="筛选周边网点">
       <div class="field-block location-block"><label class="step-label" for="community-select"><span class="step-no">1</span>选小区</label>
