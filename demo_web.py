@@ -371,11 +371,17 @@ def community_links(db, place):
     if not matches:
         return '<details><summary>查看网点周边小区</summary><p>3 公里内暂无已入库小区。</p></details>'
     links = ''.join(
-        f'<li><a href="/?community={item["id"]}&radius=3000&kind=all">{escape(item["name"])}</a>'
+        f'<li data-metres="{item["distance_m"]}"><a href="/?community={item["id"]}&radius=3000&kind=all">{escape(item["name"])}</a>'
         f' · {distance_label(item["distance_m"])}（直线估算）'
         f'<details><summary>小区资料</summary><ul>{place_detail_html(item, COMMUNITY_FIELDS)}</ul></details></li>'
         for item in matches)
-    return f'<details><summary>网点周边小区（{len(matches)}）</summary><ul>{links}</ul></details>'
+    return (f'<details class="reverse-homes"><summary>网点周边小区（{len(matches)}）</summary>'
+            '<div class="reverse-controls" hidden><input type="search" aria-label="搜索周边小区" placeholder="输入小区名" maxlength="60">'
+            '<select aria-label="距网点直线距离"><option value="500">500 米内</option><option value="1000">1 公里内</option>'
+            '<option value="2000">2 公里内</option><option value="3000" selected>3 公里内</option></select></div>'
+            '<div class="reverse-pages" hidden><span role="status"></span>'
+            '<button type="button">上一页</button><button type="button">下一页</button></div>'
+            f'<ul>{links}</ul></details>')
 
 
 

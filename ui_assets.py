@@ -88,6 +88,31 @@ def shell(view, content, notice, signed, hidden, filters, badges=None, status=20
 
 
 SCRIPT = """
+document.querySelectorAll('.reverse-homes').forEach(box => {
+  const search = box.querySelector('input'), radius = box.querySelector('select');
+  const pages = box.querySelector('.reverse-pages');
+  const [back, next] = pages.querySelectorAll('button');
+  const rows = [...box.querySelectorAll('li[data-metres]')];
+  let page = 0;
+  function show(index) {
+    const term = search.value.trim().toLowerCase();
+    const hits = rows.filter(row => Number(row.dataset.metres) <= Number(radius.value) &&
+      row.firstElementChild.textContent.toLowerCase().includes(term));
+    const count = Math.ceil(hits.length / 8);
+    page = Math.max(0, Math.min(index, count - 1));
+    rows.forEach(row => row.hidden = true);
+    hits.slice(page * 8, page * 8 + 8).forEach(row => row.hidden = false);
+    pages.firstElementChild.textContent = hits.length ? hits.length + ' 个 · ' + (page + 1) + '/' + count + ' 页' : '没有匹配的小区';
+    back.disabled = page === 0;
+    next.disabled = page + 1 >= count;
+  }
+  search.oninput = radius.onchange = () => show(0);
+  back.onclick = () => show(page - 1);
+  next.onclick = () => show(page + 1);
+  box.querySelector('.reverse-controls').hidden = pages.hidden = false;
+  show(0);
+});
+
 const atlas=document.querySelector('.atlas');
 if(atlas){
   atlas.querySelectorAll('dialog').forEach(dialog=>document.body.append(dialog));
@@ -1164,6 +1189,14 @@ main{padding:16px 12px 30px}
   position:absolute;inline-size:1px;block-size:1px;min-height:0;
   margin:0;padding:0;border:0;opacity:0;clip-path:inset(50%)
 }
+.reverse-homes [hidden]{display:none!important}
+.reverse-controls,.reverse-pages{display:flex;gap:8px;align-items:center;margin-top:12px}
+.reverse-controls input{min-width:0;flex:1}
+.reverse-controls select{width:auto;max-width:45%}
+.reverse-pages span{margin-right:auto;color:#49615b;font-size:13px}
+.reverse-pages button{padding:6px 9px;border:1px solid var(--line);background:white;color:#225846;border-radius:6px}
+.reverse-pages button:disabled{opacity:.45}
+.reverse-homes>ul>li{padding:10px 0;border-bottom:1px solid var(--line)}
 .district-credit{font-size:12px;color:#475d70;text-align:center;margin:24px 0 8px}
 .reach-tabs>a,.page-feedback .fb-tabs label{justify-content:center;text-align:center}
 .page-feedback .preview-address b{margin-right:8px}

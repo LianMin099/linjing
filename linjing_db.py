@@ -271,7 +271,7 @@ def nearby_communities(db, bank_id, radius_m):
     for place in db.execute("SELECT * FROM places WHERE kind = 'community'"):
         distance = distance_m(center, (place['longitude'], place['latitude']))
         if distance <= radius_m:
-            matches.append(dict(place, distance_m=round(distance, 1)))
+            matches.append(dict(place, distance_m=distance))
     return sorted(matches, key=lambda place: (place['distance_m'], place['id']))
 
 
