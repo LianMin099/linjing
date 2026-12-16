@@ -14,7 +14,20 @@ from migrate_longgang import file_hash, migrate, read_only
 from natural_home_search import parse_deepseek, parse_local
 
 
+def verify_location_hints():
+    from live_map import location_hint
+    center = dict(longitude=114, latitude=22)
+    for (x, y), name in zip(((0,1),(1,1),(1,0),(1,-1),(0,-1),(-1,-1),(-1,0),(-1,1)),
+                            ('正北','东北','正东','东南','正南','西南','正西','西北')):
+        point = dict(longitude=114+x/100, latitude=22+y/100, address='未知（待核对）')
+        assert location_hint(center, point) == '所选小区' + name + '方 · 地址待核实'
+        assert point['address'] == '未知（待核对）'
+    assert location_hint(center, dict(center, address='')) == '共用参考点 · 地址待核实'
+    assert location_hint(center, dict(center, address='清辉路88号')) == '清辉路88号'
+
+
 def main():
+    verify_location_hints()
     sample = json.loads((Path(__file__).parent / 'samples/pilot_osm.json').read_text(encoding='utf-8'))
     with TemporaryDirectory(prefix='linjing-fields-') as directory:
         path = Path(directory) / 'legacy.sqlite'

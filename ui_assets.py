@@ -1201,6 +1201,11 @@ main{padding:16px 12px 30px}
 .reverse-pages button{padding:6px 9px;border:1px solid var(--line);background:white;color:#225846;border-radius:6px}
 .reverse-pages button:disabled{opacity:.45}
 .reverse-homes>ul>li{padding:10px 0;border-bottom:1px solid var(--line)}
+.canvas .live-pin.community.nearby-pin{width:24px;height:24px;min-height:24px;border:5px solid transparent;background:radial-gradient(circle,#476b88 0 5px,white 5px 7px,transparent 7px) center/24px 24px no-repeat;background-origin:border-box;box-shadow:none}
+.canvas .nearby-pin:is(:hover,:focus-visible,.chosen){outline:2px solid #476b88}
+.canvas:not(.show-nearby) .legend .nearby-key{display:none}
+.canvas .legend .nearby-key:before{background:#476b88}
+@media(max-width:420px){.canvas.show-nearby .legend{font-size:10px;gap:6px;flex-wrap:wrap;max-width:calc(100% - 85px)}}
 .district-credit{font-size:12px;color:#475d70;text-align:center;margin:24px 0 8px}
 .reach-tabs>a,.page-feedback .fb-tabs label{justify-content:center;text-align:center}
 .page-feedback .preview-address b{margin-right:8px}

@@ -1,5 +1,6 @@
 """AMap display and tightly scoped local security-code proxy."""
 import json
+import math
 import re
 from urllib.parse import parse_qsl, urlencode, urlsplit
 from urllib.request import build_opener, HTTPRedirectHandler, Request
@@ -47,6 +48,20 @@ def proxy_response(request_path, config):
         return body, content_type
 
 
+def location_hint(center, point):
+    """Display-only bearing between nearby WGS84 reference coordinates."""
+    address = (point['address'] or '').strip()
+    if address not in ('', '未知', '待核对', '未知（待核对）'):
+        return address
+    east = (point['longitude'] - center['longitude']) * math.cos(math.radians(center['latitude']))
+    north = point['latitude'] - center['latitude']
+    if not east and not north:
+        return '共用参考点 · 地址待核实'
+    sector = int((math.degrees(math.atan2(east, north)) + 382.5) // 45) % 8
+    direction = ('正北', '东北', '正东', '东南', '正南', '西南', '正西', '西北')[sector]
+    return '所选小区' + direction + '方 · 地址待核实'
+
+
 def map_widget(community, rows, radius, config, fallback, school=None, nearby_homes=(), *, home_limit_note=""):
     if not config:
         return '<p class="map-status">未配置在线地图，当前显示位置示意图。</p>' + fallback
@@ -55,8 +70,8 @@ def map_widget(community, rows, radius, config, fallback, school=None, nearby_ho
     points = [dict(id=community['id'], name=community['name'], kind='community',
                    address=community['address'], position=[community['longitude'], community['latitude']])]
     points += [dict(id=row['id'], name=row['name'], kind=row['kind'],
-                    address=row['address'], position=[row['longitude'], row['latitude']]) for row in rows]
-    points += [dict(id=row['id'], name=row['name'], kind='community', address=row['address'],
+                    address=location_hint(community, row), position=[row['longitude'], row['latitude']]) for row in rows]
+    points += [dict(id=row['id'], name=row['name'], kind='community', address=location_hint(community, row),
                     position=[row['longitude'], row['latitude']]) for row in nearby_homes]
     data = json.dumps(dict(key=config['js_key'], points=points, radius=radius, school=school), ensure_ascii=True).replace('<', '\\u003c')
     return '''<div id="live-map" aria-label="周边高德地图"></div>
@@ -196,8 +211,8 @@ def map_widget(community, rows, radius, config, fallback, school=None, nearby_ho
       data.points.forEach((point, i) => {
         const content = document.createElement('button');
         content.type = 'button';
-        content.className = 'live-pin ' + point.kind;
-        content.textContent = point.kind === 'community' ? (i === 0 ? '家' : '区') : String(i);
+        content.className = 'live-pin ' + point.kind + (i && point.kind === 'community' ? ' nearby-pin' : '');
+        content.textContent = point.kind === 'community' ? (i === 0 ? '家' : '') : String(i);
         content.setAttribute('aria-label', '查看 ' + point.name);
         const marker = new AMap.Marker({position:positions[i], content:content, anchor:'center',
           offset:new AMap.Pixel(0, 0), title:point.name});
@@ -243,26 +258,39 @@ def map_widget(community, rows, radius, config, fallback, school=None, nearby_ho
           button.type='button'; button.textContent=point.name; button.onclick=()=>showInfo(point,i); entry.append(button); boxList.append(entry);
         });
       }
+      // Screen offsets only. Info windows and box selection keep the true coordinates.
+      const offsets = [];
+      for(let a=-6;a<=6;a++) for(let b=-6;b<=6;b++) offsets.push([36*a,36*b]);
+      offsets.sort(([a,b],[c,d])=>a*a+b*b-c*c-d*d);
       function separateMarkers() {
         const occupied = [];
+        const area = document.getElementById('live-map');
+        const w = area.clientWidth, h = area.clientHeight;
         data.points.forEach((point, i) => {
           if (!visible(point, i)) return;
           const pixel = map.lngLatToContainer(new AMap.LngLat(...positions[i]));
           const x = pixel.getX(), y = pixel.getY();
-          let offset = 0;
-          // Fit the 32px buttons in a horizontal row with a small gap.
-          while (occupied.some(([left, top]) => Math.abs(left - (x + offset)) < 36 &&
-                                                Math.abs(top - y) < 36)) {
-            offset = offset > 0 ? -offset : 36 - offset;
+          if (x<0 || y<0 || x>w || y>h) {
+            pins[i].style.visibility = 'hidden';
+            markers[i].setOffset(new AMap.Pixel(0,0));
+            return;
           }
-          occupied.push([x + offset, y]);
-          markers[i].setOffset(new AMap.Pixel(offset, 0));
+          pins[i].style.visibility = '';
+          const size = pins[i].classList.contains('nearby-pin') ? 13 : 18;
+          const free = ([dx,dy]) => !occupied.some(([u,v,r]) =>
+            Math.abs(u-x-dx)<size+r-1 && Math.abs(v-y-dy)<size+r-1);
+          const [dx,dy] = offsets.find(([a,b])=>x+a>=17 && x+a<=w-17 &&
+            y+b>=17 && y+b<=h-17 && free([a,b])) || offsets.find(free) || [0,0];
+          occupied.push([x+dx,y+dy,size]);
+          markers[i].setOffset(new AMap.Pixel(dx,dy));
+          pins[i].title = point.name + (dx || dy ? ' · 标记已错开，放大查看参考位置' : '');
         });
       }
       map.on('zoomend', separateMarkers);
       map.on('moveend', separateMarkers);
       function setLayer() {
         selectPoint(null,null);
+        document.getElementById('live-map').closest('.canvas').classList.toggle('show-nearby', ['all','community'].includes(layer.value));
         markers.forEach((marker,i)=>{if(visible(data.points[i],i)) marker.show(); else marker.hide();});
         separateMarkers();
         info.close(); matchingBox();
@@ -442,6 +470,7 @@ def map_widget(community, rows, radius, config, fallback, school=None, nearby_ho
       map.on('complete', () => {
         if (finished) return;
         finished = true; clearTimeout(timer);
+        separateMarkers();
         status.textContent = '地图已加载 · 点击编号查看详情。位置为区域参考点。';
         document.getElementById('map-tools').hidden = false;
       });

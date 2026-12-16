@@ -23,7 +23,7 @@ import webbrowser
 
 from map_config import load_config
 from natural_home_search import RADII as QUERY_RADII, MAX_QUESTION, validate_conditions, check_model_conditions, nearby_query, parse_deepseek, parse_local
-from live_map import map_widget, proxy_response
+from live_map import map_widget, proxy_response, location_hint
 from import_places import has_longgang_handoff, source_link
 from ui_assets import icon, shell, PUBLIC, ADMIN, ADMIN_HINTS
 from datetime import datetime, timedelta, timezone
@@ -1259,7 +1259,7 @@ def explore_page(db, token, radius, is_admin, filters, map_config, communities, 
     for number, row in enumerate(page_rows, 1):
         place_id = row['id']
         check = checks.get(place_id)
-        addr_short = escape(row['address'])
+        addr_short = escape(location_hint(community, row))
         corrections_pending = db.execute("SELECT COUNT(*) FROM corrections WHERE place_id=? AND status='pending'", (place_id,)).fetchone()[0]
         notice_bits = ''
         if corrections_pending:
@@ -1340,7 +1340,7 @@ def explore_page(db, token, radius, is_admin, filters, map_config, communities, 
         '<dialog id="about" aria-labelledby="about-title"><form method="dialog"><button class="dialog-close plain" aria-label="关闭说明">关闭 ×</button></form>'
         '<h2 id="about-title">怎么看这张周边地图？</h2>'
         '<ol class="profile-list" style="list-style:decimal;padding-left:30px"><li>先用上方筛选条选定小区、距离和网点类型，结果会实时更新。</li>'
-        '<li>点列表里的网点或地图上的编号，可在地图上定位；点右侧「详情」可查看营业资料和反馈入口。</li>'
+        '<li>密集标记会自动错开，方位和框选按原参考点计算。点列表或地图编号可定位；点右侧「详情」可查看营业资料和反馈入口。</li>'
         '<li>想按距离或名称排序，用筛选条的排序下拉框。</li></ol>'
         '<p class="dialog-note">附近网点按距小区<strong>代表点</strong>的直线距离筛选，不是步行导航距离。银行与 ATM 均来自已收录数据，共 %d 个小区、%d 家银行、%d 台 ATM。</p>'
         '<footer class="dialog-note">%s %d 个小区、%d 家银行、%d 台 ATM；尚未覆盖周边全部地点。地图银行标记与当前页同步。港中大（深圳）银行及 ATM 以园区代表点定位，入口与开放情况待确认。坐标 © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap contributors（ODbL）</a></footer>%s</dialog>') % (
@@ -1373,7 +1373,7 @@ def explore_page(db, token, radius, is_admin, filters, map_config, communities, 
       <div class="finder-foot"><button class="community-link" type="button" data-open="community-info">%(building)s<span><small>当前所选小区</small><strong>%(community_name)s · 查看小区资料</strong></span></button><span class="finder-inventory">%(district_label)s收录 %(homes)d 小区<br>%(banks)d 家银行 · %(atms)d 台 ATM</span></div>
     </div>
     <section class="canvas" aria-label="周边地图"><div class="map-shell">%(map)s</div>
-      <div class="legend"><span>所选小区</span><span>银行</span><span>ATM</span></div>
+      <div class="legend"><span>所选小区</span><span class="nearby-key">附近小区</span><span>银行</span><span>ATM</span></div>
       <button id="back-list" type="button" aria-label="返回网点列表">%(back)s 返回列表</button></section>
     %(dialog)s%(about)s</div>''' % dict(
         district_label='龙岗' if district else '已', homes=inventory.get('community', 0), banks=inventory.get('bank', 0), atms=inventory.get('atm', 0), pin=icon('pin'), community_options=community_options, radius_options=radius_options,
