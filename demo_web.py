@@ -16,13 +16,13 @@ import re
 import time
 import secrets
 from socketserver import TCPServer
-from threading import BoundedSemaphore, Lock
+from threading import BoundedSemaphore, Condition, Lock
 import sqlite3
 from urllib.parse import parse_qs, urlencode, urlsplit
 import webbrowser
 
 from map_config import load_config
-from natural_home_search import RADII as QUERY_RADII, MAX_QUESTION, check_model_conditions, nearby_query, parse_deepseek, parse_local
+from natural_home_search import RADII as QUERY_RADII, MAX_QUESTION, validate_conditions, check_model_conditions, nearby_query, parse_deepseek, parse_local
 from live_map import map_widget, proxy_response
 from import_places import has_longgang_handoff, source_link
 from ui_assets import icon, shell, PUBLIC, ADMIN, ADMIN_HINTS
@@ -798,13 +798,15 @@ def home_condition_labels(conditions):
     return ''.join('<li>{}</li>'.format(escape(label)) for label in labels)
 
 
-def natural_home_panel(token, preview, conditions):
+def natural_home_panel(token, preview, conditions, relay=False):
     preview = preview or {}
     proposed = preview.get('conditions')
     buttons = '<button type="submit" name="parser" value="local">解析条件</button>'
-    if os.environ.get('LJ_DEEPSEEK_API_KEY'):
+    if relay or os.environ.get('LJ_DEEPSEEK_API_KEY'):
         buttons += '<button type="submit" name="parser" value="deepseek" class="btn-secondary">用 DeepSeek 解析</button>'
         hint = '<small>仅点「用 DeepSeek 解析」时发送这句话，请勿输入个人信息。</small>'
+        if relay:
+            hint = '<small>仅点「用 DeepSeek 解析」时，查询句会经演示者电脑发送至 DeepSeek。请勿输入个人信息。离线时可用本地解析。</small>'
     else:
         hint = '<small>本地解析支持小区名、银行与 ATM 的距离和历史参考价。</small>'
     feedback = ''
@@ -825,7 +827,7 @@ def natural_home_panel(token, preview, conditions):
             % (escape(token), MAX_QUESTION, escape(preview.get('question', '')), buttons, hint, feedback, applied))
 
 
-def home_directory(db, communities, filters, radius, token='', natural=None):
+def home_directory(db, communities, filters, radius, token='', natural=None, relay=False):
     results = [row for row in communities if home_matches(row, filters) and matches(row, filters)]
     district = has_longgang_handoff(db)
     enabled = district and os.environ.get('LJ_NATURAL_SEARCH') == '1'
@@ -845,7 +847,7 @@ def home_directory(db, communities, filters, radius, token='', natural=None):
     reset = '<a href="/?view=homes">清除筛选</a>' if query or advanced or radius != 3000 or constraints else ''
     active = {key: filters[key] for key in ('q', 'bank_radius', 'atm_radius', 'price_min', 'price_max')
               if filters.get(key)}
-    assist = natural_home_panel(token, natural, active) if enabled else ''
+    assist = natural_home_panel(token, natural, active, relay) if enabled else ''
     preserved = ''.join('<input type="hidden" name="%s_radius" value="%d">' % (kind, limit)
                         for kind, limit in constraints.items())
     entries = []
@@ -1519,7 +1521,7 @@ def history_page(db, hidden, filters, radius, collectors_read=None):
     return html
 
 
-def pilot_page(db, token, radius, notice, is_admin, filters, map_config=None, status=200, natural=None):
+def pilot_page(db, token, radius, notice, is_admin, filters, map_config=None, status=200, natural=None, relay=False):
     communities = db.execute("SELECT * FROM places WHERE kind = 'community' ORDER BY name, id").fetchall()
     if not communities:
         return '<!doctype html><html lang="zh-CN"><meta charset="utf-8"><p>数据库里还没有小区记录。</p></html>'
@@ -1553,7 +1555,7 @@ def pilot_page(db, token, radius, notice, is_admin, filters, map_config=None, st
     if view == 'explore':
         return render(explore_page(db, token, radius, is_admin, filters, map_config, communities, community, inventory))
     if view == 'homes':
-        return render(home_directory(db, communities, filters, radius, token, natural))
+        return render(home_directory(db, communities, filters, radius, token, natural, relay))
     if view == 'statistics':
         return render(statistics_panel(db, communities, filters, radius))
     if view == 'feedback':
@@ -1575,6 +1577,51 @@ def pilot_page(db, token, radius, notice, is_admin, filters, map_config=None, st
     return render(history_page(db, hidden, filters, radius))
 
 
+class ReviewRelay:
+    """One pending question, handed directly to a waiting administrator."""
+    def __init__(self):
+        self.cv = Condition()
+        self.waiting = False
+        self.job = None
+        self.answer = None
+
+    def poll(self):
+        with self.cv:
+            if self.waiting or self.job:
+                return {}
+            self.waiting = True
+            try:
+                self.cv.wait_for(lambda: self.job is not None, timeout=6)
+                return self.job or {}
+            finally:
+                self.waiting = False
+
+    def complete(self, ticket, result):
+        with self.cv:
+            if not self.job or self.job['ticket'] != ticket or self.answer is not None:
+                return False
+            self.answer = result
+            self.cv.notify_all()
+            return True
+
+    def ask(self, question):
+        with self.cv:
+            if not self.waiting or self.job:
+                raise ValueError('offline')
+            self.job = dict(ticket=secrets.token_urlsafe(24), question=question)
+            self.cv.notify_all()
+            try:
+                self.cv.wait_for(lambda: self.answer is not None, timeout=10)
+                values = validate_conditions(self.answer)
+                if values.get('q'):
+                    from natural_home_search import normalize
+                    if normalize(values['q']) not in normalize(question):
+                        raise ValueError('invalid name')
+                return values
+            finally:
+                self.job = self.answer = None
+
+
 class LocalDemoServer(ThreadingHTTPServer):
     # Let active handlers finish before start_server closes the shared database.
     daemon_threads = False
@@ -1585,6 +1632,7 @@ class LocalDemoServer(ThreadingHTTPServer):
         self.natural_slot = BoundedSemaphore(1)
         self.model_calls = deque()
         self.public_pages = {}
+        self.relay = None
         self.connections = BoundedSemaphore(24)
         super().__init__(address, handler)
 
@@ -1720,17 +1768,19 @@ class DemoHandler(BaseHTTPRequestHandler):
         cacheable = (self.server.pilot and self.command == 'GET' and status == 200
                      and not admin and not notice and not natural
                      and self.path in ('/', '/?view=homes', '/?view=statistics'))
+        relay = self.server.relay
+        online = bool(relay and (relay.waiting or relay.job))
         body = None
         if cacheable:
             db = self.server.db
             # total_changes covers our connection, data_version covers other writers.
-            revision = (db.total_changes, db.execute('PRAGMA data_version').fetchone()[0])
+            revision = (online, db.total_changes, db.execute('PRAGMA data_version').fetchone()[0])
             cached = self.server.public_pages.get(self.path)
             if cached and cached[0] == revision and cached[1] > time.monotonic():
                 body = cached[2]
         if body is None:
             content = (pilot_page(self.server.db, self.server.token, radius, notice, admin,
-                                  filters or pilot_filters({}), self.server.map_config, status, natural)
+                                  filters or pilot_filters({}), self.server.map_config, status, natural, online)
                        if self.server.pilot else page(self.server.db, self.server.token, radius, searched, notice))
             body = content.encode('utf-8')
             if cacheable:
@@ -1833,7 +1883,8 @@ class DemoHandler(BaseHTTPRequestHandler):
         paths = FORM_PATHS if self.server.pilot else ('/correction', '/review')
         natural = (self.path == '/natural-homes' and self.server.pilot
                    and os.environ.get('LJ_NATURAL_SEARCH') == '1')
-        if not self.valid_host() or (self.path not in paths and not natural):
+        bridge = self.path == '/review-relay' and self.server.relay is not None
+        if not self.valid_host() or (self.path not in paths and not natural and not bridge):
             self.send_error(404)
             return
         if self.server.public_mode:
@@ -1844,7 +1895,7 @@ class DemoHandler(BaseHTTPRequestHandler):
                 return
         admin_only = self.path in ('/import', '/verify', '/candidate', '/retry', '/collect-osm',
                                    '/facility-review', '/collect-region', '/collect-priority')
-        if admin_only:
+        if admin_only or bridge:
             with self.server.app_lock:
                 if not self.is_admin():
                     self.send_error(403)
@@ -1861,6 +1912,33 @@ class DemoHandler(BaseHTTPRequestHandler):
         except ValueError as error:
             with self.server.app_lock:
                 self.send_page(3000 if self.server.pilot else 1000, notice=str(error), status=400)
+            return
+        if bridge:
+            if not secrets.compare_digest(fields.get('token', [''])[0].encode(), self.server.token.encode()):
+                self.send_error(403)
+                return
+            action = fields.get('action', [''])[0]
+            if action == 'poll':
+                result = self.server.relay.poll()
+            elif action == 'complete':
+                try:
+                    data = json.loads(fields.get('result', [''])[0])
+                    if not isinstance(data, dict):
+                        raise ValueError()
+                except (ValueError, RecursionError):
+                    self.send_error(400)
+                    return
+                result = {'accepted': self.server.relay.complete(fields.get('ticket', [''])[0], data)}
+            else:
+                self.send_error(400)
+                return
+            raw = json.dumps(result).encode()
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/json')
+            self.send_header('Cache-Control', 'no-store')
+            self.send_header('Content-Length', str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
             return
         if natural:
             self.handle_natural_homes(fields)
@@ -1889,7 +1967,8 @@ class DemoHandler(BaseHTTPRequestHandler):
             status = 400
         elif fields.get('parser', ['local'])[0] == 'deepseek' and not nearby_query(question):
             key = os.environ.get('LJ_DEEPSEEK_API_KEY')
-            if not key or not self.server.natural_slot.acquire(blocking=False):
+            relay = self.server.relay
+            if not (key or relay and relay.waiting) or not self.server.natural_slot.acquire(blocking=False):
                 preview['message'] = '在线解析暂不可用，可以点「解析条件」或使用下方筛选。'
             else:
                 try:
@@ -1902,7 +1981,8 @@ class DemoHandler(BaseHTTPRequestHandler):
                         preview['message'] = '本分钟在线解析次数已用完。可直接点「解析条件」使用本地查询，或稍后重试。'
                     else:
                         calls.append(now)
-                        values = check_model_conditions(question, parse_deepseek(question, key), names)
+                        parsed = relay.ask(question) if relay else parse_deepseek(question, key)
+                        values = check_model_conditions(question, parsed, names)
                         preview.update(method='DeepSeek 解析', conditions=values)
                 except (OSError, HTTPException, ValueError, TypeError, KeyError, IndexError, RecursionError):
                     preview['message'] = '在线解析未能确认条件。请写明名称、距离或历史参考价，或用下方筛选。'
@@ -2103,7 +2183,7 @@ def deployment_settings():
     return hosts, code, trust_proxy
 
 
-def start_server(pilot_db=None, open_browser=False, port=0, collection_file=None, interval_minutes=None, host='127.0.0.1'):
+def start_server(pilot_db=None, open_browser=False, port=0, collection_file=None, interval_minutes=None, host='127.0.0.1', review_relay=False):
     public_hosts, configured_code, trust_proxy = deployment_settings()
     if host not in ('127.0.0.1', '0.0.0.0') or (host != '127.0.0.1' and not public_hosts):
         raise ValueError('Non-loopback binding requires explicit LJ_PUBLIC_HOSTS and administrator configuration')
@@ -2128,6 +2208,8 @@ def start_server(pilot_db=None, open_browser=False, port=0, collection_file=None
             if existing is None:
                 create_file_job(db, path, interval_minutes)
     with closing(db), LocalDemoServer((host, port), DemoHandler) as server:
+        if review_relay and os.environ.get('LJ_NATURAL_SEARCH') == '1':
+            server.relay = ReviewRelay()
         server.public_hosts = public_hosts
         server.public_mode = bool(public_hosts)
         server.trust_proxy = trust_proxy

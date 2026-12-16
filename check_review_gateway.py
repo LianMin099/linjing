@@ -45,6 +45,68 @@ def test_gateway(port, local_only=False):
     assert '确认并查找' not in request('/?view=homes')
 
 
+def test_relay(port, password):
+    import json
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+    from urllib.error import HTTPError
+    from urllib.request import BaseHandler
+    from unittest.mock import patch
+    import review_operator as operator
+
+    class Loopback(BaseHandler):
+        handler_order = 100
+
+        def https_open(self, req):
+            from urllib.request import AbstractHTTPHandler
+            from urllib.parse import urlsplit
+            assert req.host == urlsplit(ORIGIN).netloc
+            assert b'private-model-sentinel' not in (req.data or b'')
+            req.add_unredirected_header('Host', '127.0.0.1')
+            handler = AbstractHTTPHandler()
+            handler.parent = self.parent
+            return handler.do_open(lambda host, **kw: HTTPConnection('127.0.0.1', port, **kw), req)
+
+    admin, visitor = operator.Session(), operator.Session()
+    for client in [admin, visitor]:
+        client.opener.add_handler(Loopback())
+    admin.login(ORIGIN + '/', password)
+    visitor.token = admin.token
+    for client in [visitor, admin]:
+        client.token = admin.token if client is visitor else 'invalid'
+        try:
+            client.exchange(action='poll')
+            raise AssertionError('missing relay authentication')
+        except HTTPError as exc:
+            assert exc.code == 403
+    admin.token = visitor.token
+    query = '1公里内有银行，3公里内有ATM，参考价不超过5万'
+    fields = dict(parser='deepseek', question=query)
+    homes = ORIGIN + '/?view=homes'
+    assert '用 DeepSeek 解析' not in visitor.send(homes)
+    with ThreadPoolExecutor(1) as pool, patch.object(operator, 'parse_deepseek',
+            return_value=dict(bank_radius=1000, atm_radius=3000, price_max=50000)) as model:
+        task = pool.submit(operator.service_once, admin, 'private-model-sentinel')
+        for _ in range(30):
+            if '经演示者电脑' in visitor.send(homes):
+                break
+            time.sleep(.05)
+        else:
+            task.result()
+            raise AssertionError('relay text missing')
+        assert not admin.exchange(action='complete', ticket='stale', result='{}')['accepted']
+        result = visitor.send(ORIGIN + '/natural-homes', fields)
+        assert task.result()
+        model.assert_called_once_with(query, 'private-model-sentinel')
+        assert 'DeepSeek 解析 ·' in result
+        link = re.search(r'href="([^"]+)#home-results">确认并查找', result)[1]
+        assert '找到 <strong>33</strong>' in visitor.send(ORIGIN + unescape(link))
+    assert '用 DeepSeek 解析' not in visitor.send(homes)
+    assert '已用本地规则解析' in visitor.send(ORIGIN + '/natural-homes', fields)
+    admin.send(ORIGIN + '/logout', dict(radius=3000))
+    print('PASS relay login, private key isolation, consent, stale ticket, query and offline fallback')
+
+
 def main(guarded=False):
     rules = (ROOT / '.dockerignore').read_text().splitlines()
     assert rules[0] == '**'
@@ -78,9 +140,10 @@ def main(guarded=False):
                 shutil.copyfile(ROOT / name, folder / name)
             script = ("import os, pathlib, demo_web, start_longgang_review as app; "
                       "app.DATABASE = pathlib.Path(os.environ['LJ_DB']); "
-                      "app.start_server = lambda db,port,host: demo_web.start_server(db,port=port); "
+                      "app.start_server = lambda db,port,host,**kw: demo_web.start_server(db,port=port,**kw); "
                       "app.main()")
             env.pop('LJ_NATURAL_SEARCH')
+            env['LJ_REVIEW_RELAY'] = '1'
         with subprocess.Popen([sys.executable, '-B', '-c', script], cwd=folder, env=env,
                               stdout=subprocess.PIPE, encoding='utf-8') as proc:
             try:
@@ -91,6 +154,8 @@ def main(guarded=False):
                     assert '龙岗区交接库' in first
                 port = int(re.search(r'127\.0\.0\.1:(\d+)', proc.stdout.readline())[1])
                 test_gateway(port, guarded)
+                if guarded:
+                    test_relay(port, env['LJ_ADMIN_CODE'])
             finally:
                 proc.terminate()
                 proc.wait(timeout=10)

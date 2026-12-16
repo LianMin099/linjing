@@ -53,7 +53,8 @@ def main():
                       ('file', 'sha256', 'bytes', 'integrity', 'foreign_key_errors', 'inventory')}),
           flush=True)
     # Open an existing DB in mode=rw. No import, seeding or creation on a missing volume.
-    start_server(DATABASE, port=port, host='0.0.0.0')
+    start_server(DATABASE, port=port, host='0.0.0.0',
+                 review_relay=os.environ.get('LJ_REVIEW_RELAY') == '1')
 
 
 if __name__ == '__main__':
