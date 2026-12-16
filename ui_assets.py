@@ -1090,7 +1090,7 @@ main{padding:16px 12px 30px}
 .map-picker-options{display:grid;gap:2px}
 .map-picker-options button{justify-content:space-between;background:white;color:#19382d;border:0;min-height:37px;padding:6px 9px;text-align:left;font-weight:500}
 .map-picker-options button:hover,.map-picker-options button[aria-pressed=true]{background:#e9f3ee;color:#134636}
-.map-picker-options button[aria-pressed=true]::after{content:'✓';margin-left:8px;flex:none}
+.map-picker-options button[aria-pressed=true]{box-shadow:inset 2px 0 #2f7158;font-weight:650}
 .map-picker-options p{padding:6px 9px}
 @media(max-width:420px){.finder .filters .map-picker-trigger{font-size:12px;padding-inline:5px;gap:5px}}
 
