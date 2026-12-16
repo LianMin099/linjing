@@ -1930,8 +1930,11 @@ class DemoHandler(BaseHTTPRequestHandler):
                     self.send_error(409)
                     return
                 try:
-                    store.configure(action, fields.get('packet', [''])[0])
-                    result = dict(configured=bool(store.key), remaining=store.remaining)
+                    if action == 'diagnostics':
+                        result = store.diagnostics()
+                    else:
+                        store.configure(action, fields.get('packet', [''])[0])
+                        result = dict(configured=bool(store.key), remaining=store.remaining)
                 except (ValueError, ImportError, OSError, sqlite3.Error):
                     self.send_error(400)
                     return

@@ -122,6 +122,16 @@ def test_hosted(admin, visitor, password, phase):
             assert exc.code == code
             return
         raise AssertionError('unexpected access')
+    denied(visitor, 'diagnostics', 403)
+    info = configure(admin, 'diagnostics')
+    assert info['aes_gcm'] and info['models_http'] == 401 and info['volume_free_bytes'] > 0
+    if phase == -1:
+        assert not info['hosted_enabled']
+        denied(admin, 'install', 400, seal(password, 'sk-private-model-sentinel'))
+        assert '用 DeepSeek 解析' not in visitor.send(homes)
+        print('PASS admin-only diagnostics without credential storage')
+        return
+    assert info['hosted_enabled']
     denied(visitor, 'status', 403)
     denied(visitor, 'remove', 403)
     fields = dict(parser='deepseek', question='1公里内有银行，3公里内有ATM，参考价不超过5万')
@@ -188,9 +198,12 @@ def main(guarded=False, hosted=False):
             env.update(LJ_HOSTED_KEY='1', LJ_REVIEW_RELAY='0')
             shutil.copyfile(ROOT / 'hosted_key.py', folder / 'hosted_key.py')
             script = script.replace('app.main()', (
+                "import hosted_key; hosted_key.model_endpoint_status = lambda: 401; "
                 "demo_web.parse_deepseek = lambda q,k: dict(bank_radius=1000, atm_radius=3000, price_max=50000) "
                 "if k=='sk-private-model-sentinel' else {}; app.main()"))
-        for phase in range(1, 4 if hosted else 2):
+        for phase in ([-1, 1, 2, 3] if hosted else [1]):
+            if hosted:
+                env['LJ_HOSTED_KEY'] = 'probe' if phase == -1 else '1'
             with subprocess.Popen([sys.executable, '-B', '-c', script], cwd=folder, env=env,
                                   stdout=subprocess.PIPE, encoding='utf-8') as proc:
                 try:
@@ -210,6 +223,8 @@ def main(guarded=False, hosted=False):
                     proc.terminate()
                     proc.wait(timeout=10)
                     assert 'private-model-sentinel' not in proc.stdout.read()
+            if phase == -1:
+                assert not (folder / '.review-private').exists()
             if hosted:
                 for f in folder.rglob('*.sqlite'):
                     assert b'private-model-sentinel' not in f.read_bytes()

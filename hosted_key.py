@@ -35,8 +35,51 @@ def unseal(password, packet):
         raise ValueError() from None
 
 
-class HostedKey:
+def model_endpoint_status():
+    from http.client import HTTPSConnection, HTTPException
+    import ssl
+    # No authentication, no prompt, no redirects, no third-party URL input.
+    try:
+        with closing(HTTPSConnection('api.deepseek.com', timeout=5,
+                                     context=ssl.create_default_context())) as conn:
+            conn.request('GET', '/models')
+            return conn.getresponse().status
+    except (OSError, HTTPException):
+        return None
+
+
+class ReviewProbe:
+    """Probe mode never opens the credential store and cannot install a key."""
+    key = None
+    remaining = 0
+
+    def __init__(self, volume):
+        self.volume = volume
+
+    def diagnostics(self):
+        import sys
+        import shutil
+        info = dict(python=sys.version.split()[0], crypto=None, aes_gcm=False,
+                    volume_free_bytes=shutil.disk_usage(self.volume).free,
+                    hosted_enabled=isinstance(self, HostedKey))
+        try:
+            import cryptography
+            info['crypto'] = cryptography.__version__
+            password = secrets.token_urlsafe(32)
+            test = 'sk-' + secrets.token_urlsafe(32)
+            info['aes_gcm'] = unseal(password, seal(password, test)) == test
+        except Exception:
+            pass
+        info['models_http'] = model_endpoint_status()
+        return info
+
+    def configure(self, action, packet):
+        raise ValueError('diagnostics only')
+
+
+class HostedKey(ReviewProbe):
     def __init__(self, volume, password):
+        super().__init__(volume)
         self.password = password
         self.key = None
         self.remaining = 0

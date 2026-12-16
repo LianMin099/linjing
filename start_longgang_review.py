@@ -54,7 +54,10 @@ def main():
           flush=True)
     # Open an existing DB in mode=rw. No import, seeding or creation on a missing volume.
     options = {}
-    if os.environ.get('LJ_HOSTED_KEY') == '1':
+    if os.environ.get('LJ_HOSTED_KEY') == 'probe':
+        from hosted_key import ReviewProbe
+        options['hosted_key'] = ReviewProbe(DATABASE.parent)
+    elif os.environ.get('LJ_HOSTED_KEY') == '1':
         from hosted_key import HostedKey
         options['hosted_key'] = HostedKey(DATABASE.parent, os.environ['LJ_ADMIN_CODE'])
     start_server(DATABASE, port=port, host='0.0.0.0',

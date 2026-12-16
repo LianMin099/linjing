@@ -15,8 +15,8 @@ def configure(session, action, packet=''):
 def main():
     if not sys.stdin.isatty():
         raise ValueError()
-    choice = input('1 安装或更换比赛专用 Key   2 查看剩余次数   3 移除 Key\n请选择：').strip()
-    if choice not in ('1', '2', '3'):
+    choice = input('1 安装或更换比赛专用 Key   2 查看剩余次数   3 移除 Key   4 仅检查托管环境（无需 Key）\n请选择：').strip()
+    if choice not in ('1', '2', '3', '4'):
         return
     link = getpass('隔离站完整分享链接（隐藏）：').strip()
     password = getpass('隔离站管理员口令（隐藏）：')
@@ -25,6 +25,14 @@ def main():
     session = Session()
     session.login(link, password)
     try:
+        if choice in ('1', '4'):
+            report = configure(session, 'diagnostics')
+            print('托管端自检', json.dumps(report, ensure_ascii=False))
+            if choice == '4':
+                return
+            if not (report['hosted_enabled'] and report['aes_gcm'] and report['models_http'] in (200, 401)):
+                print('尚未启用托管配置或连通性未通过，请勿输入 Key。')
+                return
         status = configure(session, 'status')
         if choice == '1':
             print('仅给隔离站使用。托管应用可解密调用，安装后最多发起 100 次请求，费用由该账户承担。')
