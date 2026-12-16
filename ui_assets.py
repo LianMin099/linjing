@@ -1164,6 +1164,10 @@ main{padding:16px 12px 30px}
   position:absolute;inline-size:1px;block-size:1px;min-height:0;
   margin:0;padding:0;border:0;opacity:0;clip-path:inset(50%)
 }
+.district-credit{font-size:12px;color:#475d70;text-align:center;margin:24px 0 8px}
+.reach-tabs>a,.page-feedback .fb-tabs label{justify-content:center;text-align:center}
+.page-feedback .preview-address b{margin-right:8px}
+.page-stats .summary-copy h2{ text-wrap:balance }
 .page-feedback .field-label{display:block}
 .page-feedback .field-label .req{margin-left:4px}
 .map-picker-menu input:focus-visible{outline:2px solid #4c856d;outline-offset:-2px}

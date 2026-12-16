@@ -644,26 +644,26 @@ def statistics_panel(db, communities, filters=None, radius=3000):
              'bank': '%d 家银行' % banks, 'atm': '%d 台 ATM' % (len(facilities) - banks)}[kind]
     kind_phrase = labels[kind]
     if kind == 'all':
-        headline = '1 公里内有<b>银行或 ATM</b>的小区'
+        headline = '银行或 ATM覆盖率'
         measure = '任一家已收录的银行或任一独立 ATM 计入'
     elif kind == 'bank':
-        headline = '1 公里内有<b>银行网点</b>的小区'
+        headline = '银行网点覆盖率'
         measure = '仅统计已收录的银行营业网点，不计 ATM'
     else:
-        headline = '1 公里内有<b>独立 ATM</b>的小区'
+        headline = '独立 ATM覆盖率'
         measure = '仅统计已收录的独立 ATM 设备，不计银行网点'
     panel = '''
     <div class="page-stats">
       <section class="page-hero"><div class="hero-copy"><span class="eyebrow">%(area)s网点覆盖概览</span>
-        <h1>不同距离内，有多少小区能找到网点？</h1>
+        <h1>小区周边网点覆盖率</h1>
         <p class="lead">比较不同距离下，全部 %(total)d 个小区有多少能找到已收录的%(kind_phrase)s。查单个小区请前往<a href="/?view=homes">小区资料</a>。</p></div>
         <div class="hero-facts"><div class="fact-bank"><strong>%(total)d</strong><span>纳入统计小区</span></div><div class="fact-home"><strong>%(hits)d</strong><span>1 公里内有覆盖</span></div></div></section>
       <div class="reach">
         <div class="reach-toolbar"><div class="reach-tools"><span class="reach-scope">收录口径：%(total)d 个小区 · %(scope)s</span>
           <div class="reach-tabs" role="group" aria-label="网点类型">%(tabs)s</div></div></div>
         <div class="reach-grid">
-          <section class="reach-summary" aria-label="核心覆盖指标"><div class="summary-copy"><span class="overline">当前统计口径 · 1 公里</span>
-            <h2>%(headline)s</h2><div class="summary-big"><strong>%(percent).0f%%</strong><span>有已收录网点</span></div>
+          <section class="reach-summary" aria-label="核心覆盖指标"><div class="summary-copy"><span class="overline">直线距离 · 1 公里内</span>
+            <h2>%(headline)s</h2><div class="summary-big"><strong>%(percent).0f%%</strong><span>的小区有网点</span></div>
             <p class="insight">%(total)d 个小区里，<b>%(hits)d 个</b>在 1 公里直线范围内有已收录的%(kind_phrase)s，<b>%(missing)d 个</b>暂未找到。%(measure)s。</p></div>
             <div class="reach-ring" style="--share:%(percent).4f%%" role="img" aria-label="%(percent).0f%% 的小区在 1 公里内有网点"><div><strong>%(percent).0f%%</strong><span>覆盖率</span></div></div></section>
           <section class="surface reach-bars"><div class="surface-head"><div><h2>不同距离下的可达小区数</h2><span>每个距离独立统计，该距离内有任意已收录网点的小区只计一次</span></div></div>
@@ -1207,7 +1207,7 @@ def explore_page(db, token, radius, is_admin, filters, map_config, communities, 
     radius_options = ''.join('<option value="%s"%s>%s</option>' % (r, ' selected' if r == radius else '', ('%d 公里' % (r // 1000)) if r >= 1000 else ('%d 米' % r)) for r in RADII)
     community_options = ''.join('<option value="%s"%s>%s</option>' % (row['id'], ' selected' if row['id'] == community['id'] else '', escape(row['name'])) for row in communities)
     sort_options = ''.join('<option value="%s"%s>%s</option>' % (value, ' selected' if value == order else '', label) for value, label in (
-        ('distance', '距离 · 由近到远'), ('farthest', '距离 · 由远到近'), ('name', '名称排序')))
+        ('distance', '由近到远'), ('farthest', '由远到近'), ('name', '名称排序')))
     kind_options = ''.join(
         f'<option value="{key}"{" selected" if key == kind else ""}>{label}</option>'
         for key, label in (('all', '银行和 ATM'), ('bank', '仅银行'), ('atm', '仅 ATM'))
@@ -1550,6 +1550,10 @@ def pilot_page(db, token, radius, notice, is_admin, filters, map_config=None, st
         if view in ADMIN:
             for key, table in (('candidates','collection_candidates'), ('reviews','corrections'), ('inbox','facility_feedback')):
                 badges[key] = db.execute(f"SELECT count(*) FROM {table} WHERE status='pending'").fetchone()[0]
+        if district and view in ('statistics', 'homes', 'feedback'):
+            content += ('<footer class="district-credit">小区与网点数据 © '
+                        '<a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">'
+                        'OpenStreetMap contributors</a> · ODbL 1.0</footer>')
         return shell(view, content, notice, is_admin, hidden, filters, badges, status, district=district)
     if view == 'signin':
         return render(signin_page(hidden, notice))

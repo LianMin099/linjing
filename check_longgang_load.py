@@ -52,6 +52,8 @@ def check(server):
             try:
                 assert entered.wait(5)
                 assert '已用本地规则解析' in ask()
+                price = ask('历史参考价5万到6万')
+                assert 'price_min=50000' in price and 'price_max=60000' in price
                 request('/?view=statistics')
             finally:
                 release.set()
