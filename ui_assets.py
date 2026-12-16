@@ -171,6 +171,7 @@ if (typeof HTMLElement.prototype.showPopover === 'function') {
         button.hidden = !options[position].text.toLowerCase().includes(query);
       });
       empty.hidden = optionButtons.some(button => !button.hidden);
+      list.scrollTop = 0;
     });
     panel.addEventListener('keydown', event => {
       if (!['ArrowDown', 'ArrowUp'].includes(event.key)) return;
@@ -186,7 +187,7 @@ if (typeof HTMLElement.prototype.showPopover === 'function') {
       const isOpen = panel.matches(':popover-open');
       trigger.setAttribute('aria-expanded', String(isOpen));
       if (!isOpen) return;
-      if (search) search.focus();
+      if (search) search.focus({preventScroll:true});
       else optionButtons[select.selectedIndex].focus();
     });
     trigger.addEventListener('click', () => {
@@ -1093,10 +1094,11 @@ main{padding:16px 12px 30px}
 .finder .filters .map-picker-trigger span{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .map-picker-trigger::after{content:'';width:7px;height:7px;border-right:1.5px solid currentColor;border-bottom:1.5px solid currentColor;transform:rotate(45deg);margin:0 2px 4px;flex:none}
 .finder .filters .map-picker-trigger[aria-expanded=true]{background:#e6efe9}
-.map-picker-menu{position:fixed;inset:auto;margin:0;padding:7px;overflow:auto;overscroll-behavior:contain;
+.map-picker-menu{position:fixed;inset:auto;margin:0;padding:7px;overflow:hidden;
   color:#18382c;background:white;border:1px solid #d2e1d8;border-radius:12px;box-shadow:0 16px 40px #112c2a36}
-.map-picker-menu input{position:sticky;top:0;min-height:36px;margin-bottom:5px;background:#f6f9f7}
-.map-picker-options{display:grid;gap:2px}
+.map-picker-menu:popover-open{display:flex;flex-direction:column;gap:5px}
+.map-picker-menu input{flex:none;min-height:36px;background:#f6f9f7}
+.map-picker-options{display:grid;align-content:start;gap:2px;min-height:0;overflow:auto;overscroll-behavior:contain}
 .map-picker-options button{justify-content:space-between;background:white;color:#19382d;border:0;min-height:37px;padding:6px 9px;text-align:left;font-weight:500}
 .map-picker-options button:hover,.map-picker-options button[aria-pressed=true]{background:#e9f3ee;color:#134636}
 .map-picker-options button[aria-pressed=true]{box-shadow:inset 2px 0 #2f7158;font-weight:650}
