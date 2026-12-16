@@ -828,6 +828,8 @@ button:hover{background:#173b59}
 .reach-tabs>a[aria-current],.btn-primary{background:var(--blue);color:white;border-color:var(--blue)}
 .reach-grid{grid-template-columns:1.05fr 1fr}.reach-summary{background:#173754;display:grid;grid-template-columns:1fr 112px;padding:22px;gap:12px;align-items:center}
 .reach-summary h2,.reach-summary p,.reach-summary .overline,.summary-big,.reach-ring span{color:white}
+.reach-summary h2>b,.reach-summary .insight>b{font-size:inherit;font-weight:750}
+.reach-summary h2{font-size:19px;line-height:1.42}
 .summary-big strong{font-size:44px}.summary-big span{margin-left:7px}
 .reach-ring{width:112px;background:conic-gradient(#e7a886 var(--share),#385875 0)}
 .reach-ring>div{display:grid;place-content:center;text-align:center;width:82%;height:82%;background:#173754;border-radius:50%}
