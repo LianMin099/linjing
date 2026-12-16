@@ -805,7 +805,9 @@ def natural_home_panel(token, preview, conditions, relay=False):
     if relay or os.environ.get('LJ_DEEPSEEK_API_KEY'):
         buttons += '<button type="submit" name="parser" value="deepseek" class="btn-secondary">用 DeepSeek 解析</button>'
         hint = '<small>仅点「用 DeepSeek 解析」时发送这句话，请勿输入个人信息。</small>'
-        if relay:
+        if relay == 'hosted':
+            hint = '<small>仅点「用 DeepSeek 解析」时，网站会将这句话发送至 DeepSeek。请勿输入个人信息。</small>'
+        elif relay:
             hint = '<small>仅点「用 DeepSeek 解析」时，查询句会经演示者电脑发送至 DeepSeek。请勿输入个人信息。离线时可用本地解析。</small>'
     else:
         hint = '<small>本地解析支持小区名、银行与 ATM 的距离和历史参考价。</small>'
@@ -1633,6 +1635,7 @@ class LocalDemoServer(ThreadingHTTPServer):
         self.model_calls = deque()
         self.public_pages = {}
         self.relay = None
+        self.hosted_key = None
         self.connections = BoundedSemaphore(24)
         super().__init__(address, handler)
 
@@ -1770,6 +1773,8 @@ class DemoHandler(BaseHTTPRequestHandler):
                      and self.path in ('/', '/?view=homes', '/?view=statistics'))
         relay = self.server.relay
         online = bool(relay and (relay.waiting or relay.job))
+        if self.server.hosted_key and self.server.hosted_key.remaining:
+            online = 'hosted'
         body = None
         if cacheable:
             db = self.server.db
@@ -1883,8 +1888,9 @@ class DemoHandler(BaseHTTPRequestHandler):
         paths = FORM_PATHS if self.server.pilot else ('/correction', '/review')
         natural = (self.path == '/natural-homes' and self.server.pilot
                    and os.environ.get('LJ_NATURAL_SEARCH') == '1')
+        manage = self.path == '/review-key' and self.server.hosted_key is not None
         bridge = self.path == '/review-relay' and self.server.relay is not None
-        if not self.valid_host() or (self.path not in paths and not natural and not bridge):
+        if not self.valid_host() or (self.path not in paths and not natural and not bridge and not manage):
             self.send_error(404)
             return
         if self.server.public_mode:
@@ -1895,7 +1901,7 @@ class DemoHandler(BaseHTTPRequestHandler):
                 return
         admin_only = self.path in ('/import', '/verify', '/candidate', '/retry', '/collect-osm',
                                    '/facility-review', '/collect-region', '/collect-priority')
-        if admin_only or bridge:
+        if admin_only or bridge or manage:
             with self.server.app_lock:
                 if not self.is_admin():
                     self.send_error(403)
@@ -1913,12 +1919,25 @@ class DemoHandler(BaseHTTPRequestHandler):
             with self.server.app_lock:
                 self.send_page(3000 if self.server.pilot else 1000, notice=str(error), status=400)
             return
-        if bridge:
+        if bridge or manage:
             if not secrets.compare_digest(fields.get('token', [''])[0].encode(), self.server.token.encode()):
                 self.send_error(403)
                 return
             action = fields.get('action', [''])[0]
-            if action == 'poll':
+            if manage:
+                store = self.server.hosted_key
+                if not self.server.natural_slot.acquire(blocking=False):
+                    self.send_error(409)
+                    return
+                try:
+                    store.configure(action, fields.get('packet', [''])[0])
+                    result = dict(configured=bool(store.key), remaining=store.remaining)
+                except (ValueError, ImportError, OSError, sqlite3.Error):
+                    self.send_error(400)
+                    return
+                finally:
+                    self.server.natural_slot.release()
+            elif action == 'poll':
                 result = self.server.relay.poll()
             elif action == 'complete':
                 try:
@@ -1968,7 +1987,8 @@ class DemoHandler(BaseHTTPRequestHandler):
         elif fields.get('parser', ['local'])[0] == 'deepseek' and not nearby_query(question):
             key = os.environ.get('LJ_DEEPSEEK_API_KEY')
             relay = self.server.relay
-            if not (key or relay and relay.waiting) or not self.server.natural_slot.acquire(blocking=False):
+            store = self.server.hosted_key
+            if not (key or store and store.remaining or relay and relay.waiting) or not self.server.natural_slot.acquire(blocking=False):
                 preview['message'] = '在线解析暂不可用，可以点「解析条件」或使用下方筛选。'
             else:
                 try:
@@ -1981,10 +2001,12 @@ class DemoHandler(BaseHTTPRequestHandler):
                         preview['message'] = '本分钟在线解析次数已用完。可直接点「解析条件」使用本地查询，或稍后重试。'
                     else:
                         calls.append(now)
+                        if store:
+                            key = store.take()
                         parsed = relay.ask(question) if relay else parse_deepseek(question, key)
                         values = check_model_conditions(question, parsed, names)
                         preview.update(method='DeepSeek 解析', conditions=values)
-                except (OSError, HTTPException, ValueError, TypeError, KeyError, IndexError, RecursionError):
+                except (OSError, sqlite3.Error, HTTPException, ValueError, TypeError, KeyError, IndexError, RecursionError):
                     preview['message'] = '在线解析未能确认条件。请写明名称、距离或历史参考价，或用下方筛选。'
                 finally:
                     self.server.natural_slot.release()
@@ -2183,7 +2205,7 @@ def deployment_settings():
     return hosts, code, trust_proxy
 
 
-def start_server(pilot_db=None, open_browser=False, port=0, collection_file=None, interval_minutes=None, host='127.0.0.1', review_relay=False):
+def start_server(pilot_db=None, open_browser=False, port=0, collection_file=None, interval_minutes=None, host='127.0.0.1', review_relay=False, hosted_key=None):
     public_hosts, configured_code, trust_proxy = deployment_settings()
     if host not in ('127.0.0.1', '0.0.0.0') or (host != '127.0.0.1' and not public_hosts):
         raise ValueError('Non-loopback binding requires explicit LJ_PUBLIC_HOSTS and administrator configuration')
@@ -2208,7 +2230,8 @@ def start_server(pilot_db=None, open_browser=False, port=0, collection_file=None
             if existing is None:
                 create_file_job(db, path, interval_minutes)
     with closing(db), LocalDemoServer((host, port), DemoHandler) as server:
-        if review_relay and os.environ.get('LJ_NATURAL_SEARCH') == '1':
+        server.hosted_key = hosted_key
+        if review_relay and hosted_key is None and os.environ.get('LJ_NATURAL_SEARCH') == '1':
             server.relay = ReviewRelay()
         server.public_hosts = public_hosts
         server.public_mode = bool(public_hosts)

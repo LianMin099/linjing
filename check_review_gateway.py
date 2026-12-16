@@ -45,7 +45,7 @@ def test_gateway(port, local_only=False):
     assert '确认并查找' not in request('/?view=homes')
 
 
-def test_relay(port, password):
+def test_relay(port, password, hosted_phase=0):
     import json
     import time
     from concurrent.futures import ThreadPoolExecutor
@@ -71,6 +71,9 @@ def test_relay(port, password):
     for client in [admin, visitor]:
         client.opener.add_handler(Loopback())
     admin.login(ORIGIN + '/', password)
+    if hosted_phase:
+        test_hosted(admin, visitor, password, hosted_phase)
+        return
     visitor.token = admin.token
     for client in [visitor, admin]:
         client.token = admin.token if client is visitor else 'invalid'
@@ -107,7 +110,44 @@ def test_relay(port, password):
     print('PASS relay login, private key isolation, consent, stale ticket, query and offline fallback')
 
 
-def main(guarded=False):
+def test_hosted(admin, visitor, password, phase):
+    from provision_review_key import configure, seal
+    from urllib.error import HTTPError
+    visitor.token = admin.token
+    homes = ORIGIN + '/?view=homes'
+    def denied(session, action, code, packet=''):
+        try:
+            configure(session, action, packet)
+        except HTTPError as exc:
+            assert exc.code == code
+            return
+        raise AssertionError('unexpected access')
+    denied(visitor, 'status', 403)
+    denied(visitor, 'remove', 403)
+    fields = dict(parser='deepseek', question='1公里内有银行，3公里内有ATM，参考价不超过5万')
+    if phase == 1:
+        assert '用 DeepSeek 解析' not in visitor.send(homes)
+        packet = seal(password, 'sk-private-model-sentinel')
+        denied(admin, 'install', 400, packet[:-4] + 'AAAA')
+        assert configure(admin, 'install', packet) == dict(configured=True, remaining=100)
+    elif phase == 2:
+        assert configure(admin, 'status') == dict(configured=True, remaining=99)
+    if phase < 3:
+        admin.send(ORIGIN + '/logout', dict(radius=3000))
+        assert '网站会将这句话' in visitor.send(homes)
+        page = visitor.send(ORIGIN + '/natural-homes', fields)
+        assert 'DeepSeek 解析 ·' in page and 'private-model-sentinel' not in page
+        link = re.search(r'href="([^"]+)#home-results">确认并查找', page)[1]
+        assert '找到 <strong>33</strong>' in visitor.send(ORIGIN + unescape(link))
+    else:
+        assert configure(admin, 'status')['remaining'] == 98
+        assert not configure(admin, 'remove')['configured']
+        assert '用 DeepSeek 解析' not in visitor.send(homes)
+        assert '已用本地规则解析' in visitor.send(ORIGIN + '/natural-homes', fields)
+    print('PASS hosted credential phase', phase)
+
+
+def main(guarded=False, hosted=False):
     rules = (ROOT / '.dockerignore').read_text().splitlines()
     assert rules[0] == '**'
     with TemporaryDirectory() as tmp:
@@ -144,24 +184,42 @@ def main(guarded=False):
                       "app.main()")
             env.pop('LJ_NATURAL_SEARCH')
             env['LJ_REVIEW_RELAY'] = '1'
-        with subprocess.Popen([sys.executable, '-B', '-c', script], cwd=folder, env=env,
-                              stdout=subprocess.PIPE, encoding='utf-8') as proc:
-            try:
-                first = proc.stdout.readline()
-                if guarded:
-                    assert 'sha256' in first and 'integrity' in first
-                else:
-                    assert '龙岗区交接库' in first
-                port = int(re.search(r'127\.0\.0\.1:(\d+)', proc.stdout.readline())[1])
-                test_gateway(port, guarded)
-                if guarded:
-                    test_relay(port, env['LJ_ADMIN_CODE'])
-            finally:
-                proc.terminate()
-                proc.wait(timeout=10)
+        if hosted:
+            env.update(LJ_HOSTED_KEY='1', LJ_REVIEW_RELAY='0')
+            shutil.copyfile(ROOT / 'hosted_key.py', folder / 'hosted_key.py')
+            script = script.replace('app.main()', (
+                "demo_web.parse_deepseek = lambda q,k: dict(bank_radius=1000, atm_radius=3000, price_max=50000) "
+                "if k=='sk-private-model-sentinel' else {}; app.main()"))
+        for phase in range(1, 4 if hosted else 2):
+            with subprocess.Popen([sys.executable, '-B', '-c', script], cwd=folder, env=env,
+                                  stdout=subprocess.PIPE, encoding='utf-8') as proc:
+                try:
+                    first = proc.stdout.readline()
+                    if guarded:
+                        assert 'sha256' in first and 'integrity' in first
+                    else:
+                        assert '龙岗区交接库' in first
+                    port = int(re.search(r'127\.0\.0\.1:(\d+)', proc.stdout.readline())[1])
+                    if hosted:
+                        test_relay(port, env['LJ_ADMIN_CODE'], phase)
+                    else:
+                        test_gateway(port, guarded)
+                    if guarded and not hosted:
+                        test_relay(port, env['LJ_ADMIN_CODE'])
+                finally:
+                    proc.terminate()
+                    proc.wait(timeout=10)
+                    assert 'private-model-sentinel' not in proc.stdout.read()
+            if hosted:
+                for f in folder.rglob('*.sqlite'):
+                    assert b'private-model-sentinel' not in f.read_bytes()
+        if hosted:
+            return
     print('PASS proxy origin, CSRF, 33 results:', 'guarded local only' if guarded else 'model stub')
 
 
 if __name__ == '__main__':
     main()
     main(guarded=True)
+    if '--hosted' in sys.argv:
+        main(guarded=True, hosted=True)

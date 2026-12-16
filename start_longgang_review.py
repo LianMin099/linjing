@@ -53,8 +53,12 @@ def main():
                       ('file', 'sha256', 'bytes', 'integrity', 'foreign_key_errors', 'inventory')}),
           flush=True)
     # Open an existing DB in mode=rw. No import, seeding or creation on a missing volume.
+    options = {}
+    if os.environ.get('LJ_HOSTED_KEY') == '1':
+        from hosted_key import HostedKey
+        options['hosted_key'] = HostedKey(DATABASE.parent, os.environ['LJ_ADMIN_CODE'])
     start_server(DATABASE, port=port, host='0.0.0.0',
-                 review_relay=os.environ.get('LJ_REVIEW_RELAY') == '1')
+                 review_relay=os.environ.get('LJ_REVIEW_RELAY') == '1', **options)
 
 
 if __name__ == '__main__':
