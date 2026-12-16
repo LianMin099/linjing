@@ -42,6 +42,17 @@
 
 可用 `--db` 指定数据库位置，用 `--port` 固定本机端口。首次会新增样本，之后再次启动会跳过已有记录并保留本机修订。服务仅监听本机。
 
+## 龙岗区交接包本机预览
+
+在独立分支上，用已有交接包创建独立预览库，再启动服务。
+
+```powershell
+python -B import_longgang.py "D:\文档2\deepseek-harness\default-workspace\linjing-data\deliverable" --db data/preview-longgang.sqlite
+python -B run_pilot.py --db data/preview-longgang.sqlite --port 55118
+```
+
+导入命令校验文件哈希、来源编号、类型、坐标边界及历史资料，再经原有数据层分批写入。使用同一交接包重跑不会新增重复地点。指定已有试点库、验收库或正式库时，导入会拒绝写入。地图密钥仍只使用本机配置。实测数量、浏览器证据和资料使用范围见[龙岗区预览验收](docs/龙岗区全量预览验收.md)。
+
 ## 地点数据入库
 
 双击 `打开真实地点查询.cmd` 可以导入并浏览首批真实样本，默认范围为 3 公里。访客可在银行或 ATM 查询结果下提交地址建议。审核时使用启动窗口显示的本次口令登录管理员模式。口令与登录状态随程序重启失效，已通过的本机修订和审核记录保存在 `data/pilot.sqlite`。地点来源、坐标精度与许可见[样本说明](samples/README.md)。

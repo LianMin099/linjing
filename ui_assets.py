@@ -48,7 +48,7 @@ ADMIN_GROUPS = [('概览', ('dashboard',)), ('资料与采集', ('places','jobs'
                 ('审核工作', ('candidates','reviews','inbox')), ('留存记录', ('history',))]
 
 
-def shell(view, content, notice, signed, hidden, filters, badges=None, status=200):
+def shell(view, content, notice, signed, hidden, filters, badges=None, status=200, *, district=False):
     admin = view in ADMIN
     badges = badges or {}
     title = (ADMIN if admin else PUBLIC)[view][0]
@@ -82,7 +82,7 @@ def shell(view, content, notice, signed, hidden, filters, badges=None, status=20
     <aside><a class="brand" href="/"><i>{icon('pin')}</i>邻境 <small>LINJING</small></a>
     <button id="toggle" aria-controls="menu" aria-expanded="false">{icon('menu')} 导航</button>
     <nav id="menu" aria-label="主导航">{navigation}</nav>
-    <div class="campus">深圳信息职业技术大学<br><span>深圳 · 龙岗区</span></div></aside>
+    <div class="campus">邻境<br><span>{"龙岗区（含校园周边）" if district else "深圳 · 龙岗区"}</span></div></aside>
     <div class="workspace"><header><span>管理中心 <b>/</b> {title}</span>{account}</header>
     <main id="content">{message}{heading}{content}</main></div><script>{SCRIPT}</script></body></html>"""
 

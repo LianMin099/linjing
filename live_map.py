@@ -47,7 +47,7 @@ def proxy_response(request_path, config):
         return body, content_type
 
 
-def map_widget(community, rows, radius, config, fallback, school=None, nearby_homes=()):
+def map_widget(community, rows, radius, config, fallback, school=None, nearby_homes=(), *, home_limit_note=""):
     if not config:
         return '<p class="map-status">未配置在线地图，当前显示位置示意图。</p>' + fallback
     if not config.get('web_key'):
@@ -66,11 +66,11 @@ def map_widget(community, rows, radius, config, fallback, school=None, nearby_ho
 <button type="button" id="map-reset" aria-label="重置地图" title="重置地图">''' + icon('recenter') + '''</button>
 <details id="layers"><summary aria-label="图层与框选" title="图层与框选">''' + icon('layers') + '''</summary><label>入库图层 <select id="map-layer"><option value="default">当前查询</option><option value="all">银行和小区</option><option value="bank">仅银行和 ATM</option><option value="community">仅小区</option></select></label>
 <button type="button" id="map-box">框选地点</button><button type="button" id="map-box-clear">清除框选</button>
-<p id="map-box-status" role="status">图层和框选只作用于当前查询范围内的入库标记，不改变地点列表；高德临时候选独立显示。</p><ul id="map-box-list"></ul></details>
+<p id="map-box-status" role="status">图层和框选只作用于当前查询范围内的入库标记，不改变地点列表；高德临时候选独立显示。</p>''' + home_limit_note + '''<ul id="map-box-list"></ul></details>
 </div>
 <div id="amap-live-search" hidden>
 
-<div class="live-scope"><span>''' + icon('pin') + ''' 学校周边 3 公里</span>
+<div class="live-scope"><span>''' + icon('pin') + ''' 高德临时查找 · 学校周边 3 公里</span>
 <button type="button" id="amap-search-clear">清除结果</button></div>
 <button type="button" data-amap-search="银行" aria-pressed="false">''' + icon('bank') + ''' 银行</button>
 <button type="button" data-amap-search="住宅小区" aria-pressed="false">''' + icon('grid') + ''' 小区</button>

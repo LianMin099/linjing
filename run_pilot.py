@@ -7,7 +7,7 @@ from pathlib import Path
 import sqlite3
 
 from demo_web import start_server
-from import_places import import_dataset, source_link, validate_dataset
+from import_places import has_longgang_handoff, import_dataset, source_link, validate_dataset
 from linjing_db import BANK_FIELDS, connect, record_verification
 
 
@@ -132,15 +132,20 @@ def main():
         database = args.db.resolve()
         database.parent.mkdir(parents=True, exist_ok=True)
         with closing(connect(str(database))) as db:
-            added = import_dataset(db, metadata, rows, seed_only=True)
-            if args.reviewed_expansion:
-                expanded = seed_reviewed_expansion(db, root)
-                seed_reviewed_addresses(db, root)
-            else:
-                expanded = None
-        print('Samples: {} added, {} already present.'.format(added, len(rows) - added), flush=True)
-        if expanded is not None:
-            print('Reviewed expansion: {} added.'.format(expanded), flush=True)
+            district = has_longgang_handoff(db)
+            if not district:
+                added = import_dataset(db, metadata, rows, seed_only=True)
+                if args.reviewed_expansion:
+                    expanded = seed_reviewed_expansion(db, root)
+                    seed_reviewed_addresses(db, root)
+                else:
+                    expanded = None
+        if district:
+            print('龙岗区交接库已加载。', flush=True)
+        else:
+            print('Samples: {} added, {} already present.'.format(added, len(rows) - added), flush=True)
+            if expanded is not None:
+                print('Reviewed expansion: {} added.'.format(expanded), flush=True)
         start_server(database, args.open_browser, args.port, args.collection_file,
                      args.collection_interval_minutes, host=args.host)
     except (OSError, ValueError, sqlite3.Error) as error:

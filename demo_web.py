@@ -20,6 +20,7 @@ import webbrowser
 
 from map_config import load_config
 from live_map import map_widget, proxy_response
+from import_places import has_longgang_handoff, source_link
 from ui_assets import icon, shell, PUBLIC, ADMIN, ADMIN_HINTS
 from datetime import datetime, timedelta, timezone
 from demo_workflow import seed_demo
@@ -566,6 +567,7 @@ def dashboard(db, hidden, filters, inventory):
 
 def statistics_panel(db, communities, filters=None, radius=3000):
     filters = filters or {}
+    district = has_longgang_handoff(db)
     kind = filters.get('kind', 'all')
     labels = {'all': '银行或 ATM', 'bank': '银行网点', 'atm': 'ATM'}
     facilities = list(db.execute("SELECT kind, longitude, latitude FROM places WHERE kind IN ('bank','atm')"))
@@ -624,7 +626,7 @@ def statistics_panel(db, communities, filters=None, radius=3000):
         measure = '仅统计已收录的独立 ATM 设备，不计银行网点'
     panel = '''
     <div class="page-stats">
-      <section class="page-hero"><div class="hero-copy"><span class="eyebrow">网点覆盖概览</span>
+      <section class="page-hero"><div class="hero-copy"><span class="eyebrow">%(area)s网点覆盖概览</span>
         <h1>不同距离内，有多少小区能找到网点？</h1>
         <p class="lead">比较不同距离下，全部 %(total)d 个小区有多少能找到已收录的%(kind_phrase)s。查单个小区请前往<a href="/?view=homes">小区资料</a>。</p></div>
         <div class="hero-facts"><div class="fact-bank"><strong>%(total)d</strong><span>纳入统计小区</span></div><div class="fact-home"><strong>%(hits)d</strong><span>1 公里内有覆盖</span></div></div></section>
@@ -650,7 +652,7 @@ def statistics_panel(db, communities, filters=None, radius=3000):
           <p class="breakdown-note">每页展示 6 个小区，可按网点数或最近网点距离排序。点一行可进入该小区的周边地图并带上当前网点类型。</p>
         </section>
       </div>
-    </div>''' % dict(total=total, kind_phrase=kind_phrase, hits=hits, missing=total - hits, scope=scope, tabs=tabs,
+    </div>''' % dict(area='龙岗区 · ' if district else '', total=total, kind_phrase=kind_phrase, hits=hits, missing=total - hits, scope=scope, tabs=tabs,
                     headline=headline, measure=measure, percent=percent, chart=chart, sort_links=sort_links, rows=rows, nav=nav)
     # Data-gap note: only shows avg-price distribution if numeric comparable prices exist; otherwise states the gap honestly.
     dates = r'(?:19|20)\d{2}(?:[-年]\d{1,2}(?:[-月]\d{1,2}日?)?)?'
@@ -663,9 +665,9 @@ def statistics_panel(db, communities, filters=None, radius=3000):
         for label, lower, upper in [('低于 3 万', 0, 30000), ('3 万至不足 5 万', 30000, 50000), ('5 万至不足 7 万', 50000, 70000), ('7 万及以上', 70000, float('inf'))]:
             count = sum(lower <= value < upper for value in known_prices)
             price_bars += '<li><strong>%s</strong><meter max="%d" value="%d"></meter><span>%d 个</span></li>' % (label, len(known_prices), count, count)
-        panel += ('<section class="surface data-gaps"><div class="gap-icon">' + icon('bank') + '</div><div><h2>小区均价分布（元/㎡，注明日期和单位）</h2>'
-                  '<p>统计 %d 个小区中有可比均价的 %d 个，缺失值不计为零。</p><ul class="statistics-bars">%s</ul></div></section>' % (len(communities), len(known_prices), price_bars))
-        panel += '<p class="reach-note">均价资料日期 ' + escape('、'.join(price_dates)) + '</p>'
+        panel += ('<section class="surface data-gaps"><div class="gap-icon">' + icon('bank') + '</div><div><h2>官方历史二手住房成交参考价分布（元/㎡）</h2>'
+                  '<p>统计 %d 个小区中有历史参考价记录的 %d 个，缺失值不计为零。历史参考价不代表当前市场价格。</p><ul class="statistics-bars">%s</ul></div></section>' % (len(communities), len(known_prices), price_bars))
+        panel += '<p class="reach-note">参考价发布日 ' + escape('、'.join(price_dates)) + ' · <a href="https://zjj.sz.gov.cn/csml/fdchcsfzyjzx/xxgk/tzgg/content/post_8545737.html">深圳市住房和建设局原公告</a> · 数据开放信息由深圳市政府数据开放平台提供。</p>'
     else:
         panel += ('<section class="surface data-gaps"><div class="gap-icon">' + icon('info') + '</div><div><h2>均价、建成年份等小区资料暂未纳入统计</h2>'
                   '<p>统计页只回答「整体覆盖怎么样」。当前库中还没有可比的参考均价与建成年份，因此不展示均价分布；这些缺口不会被当作 0 计算。</p></div></section>')
@@ -673,7 +675,8 @@ def statistics_panel(db, communities, filters=None, radius=3000):
 
 
 def queue_panel(db, hidden, filters):
-    batch, nav = paginate(priority_due_regions(db), filters)
+    ranking = priority_due_regions(db)
+    batch, nav = paginate(ranking, filters)
     rows = ''
     for x in batch:
         status = '<span class="tag success">已到期</span>' if x['due'] else '<span class="tag neutral">未到期</span>'
@@ -682,13 +685,13 @@ def queue_panel(db, hidden, filters):
             pass
         rows += '<tr><td data-label="小区名称"><strong>%s</strong></td><td data-label="查询">%s</td><td data-label="待核对">%s</td><td data-label="待处理反馈">%s</td><td data-label="优先分"><strong>%s</strong></td><td data-label="状态与间隔">%s<br><small>建议间隔 %d 小时</small></td><td data-label="操作">%s</td></tr>' % (
             escape(x['name']), x['searches'], x['unverified'], x['feedback'], x['score'], status, x['interval'] // 60, action)
-    due_count = sum(1 for x in priority_due_regions(db) if x['due'])
+    due_count = sum(1 for x in ranking if x['due'])
     empty = '<tr><td colspan="7"><div class="empty">暂无需要核验的小区。</div></td></tr>'
     body = '<table><thead><tr><th>小区名称</th><th>查询</th><th>待核对</th><th>反馈</th><th>优先分</th><th>状态</th><th>操作</th></tr></thead><tbody>' + (rows or empty) + '</tbody></table>' + nav
     return ('<p class="page-lead">不知道先核实哪里？队列按小区查询热度、未核对设施数和待处理反馈综合打分，管理员可直接触发某个到期区域或优先级最高的到期区域。</p>'
-            '<section class="surface"><div class="queue-summary"><span class="due">已到期 %d 个区域</span><span>共 %d 个已收录小区参与排序</span></div>'
+            '<section class="surface"><div class="queue-summary"><span class="due">已到期 %d 个区域</span><span>共 %d 个可采集区域参与排序</span></div>'
             '<div class="row"><div><h2>优先核验队列</h2><p style="font-size:12.5px;color:var(--muted);margin:4px 0 0">按热度缩短建议间隔，分数相同时按名称排序。</p></div>'
-            '<form method="post" action="/collect-priority">' % (due_count, len(priority_due_regions(db))) + hidden + '<button type="submit">采集优先到期区域</button></form></div>'
+            '<form method="post" action="/collect-priority">' % (due_count, len(ranking)) + hidden + '<button type="submit">采集优先到期区域</button></form></div>'
             + body +
             '<div class="queue-rule"><b>排序与采集规则：</b>优先分 = 查询次数 × 2 + 待核对设施数 + 待处理反馈 × 5。按热度缩短建议间隔；仅保留校园 3 公里内候选，至少间隔 5 分钟。自动任务每小时最多一项，积压达 60 条暂停。</div></section>')
 
@@ -724,6 +727,20 @@ def facility_feedback_panel(db, hidden, community, is_admin, filters):
             f'<h2>补充与停业反馈 · 待处理 {pending} 条</h2><ol class="records">' + (''.join(items) or '<li>暂无反馈</li>') + '</ol>'+nav+'</section>')
 
 
+def home_field_sources(db, place_id):
+    saved = db.execute("SELECT record_json FROM place_import_evidence WHERE place_id=?", (place_id,)).fetchone()
+    if not saved:
+        return ''
+    record = json.loads(saved['record_json'])
+    links = []
+    for field, label in (('reference_price_source_url','官方历史参考价原表'),
+                         ('property_fee_source_url','龙岗区住建局公租房公告')):
+        if record.get(field):
+            url = escape(source_link(record, field))
+            links.append(f'<a href="{url}" target="_blank" rel="noopener">{label}</a>')
+    return '<p class="verification-evidence">' + ' · '.join(links) + '</p>' if links else ''
+
+
 def home_directory(db, communities, filters, radius):
     results = [row for row in communities if home_matches(row, filters) and matches(row, filters)]
     batch, navigation = paginate(results, filters, 'home_page')
@@ -736,18 +753,16 @@ def home_directory(db, communities, filters, radius):
                      % (label, key, escape(filters.get(key, ''))) for key, label in fields)
     options = ''.join('<option value="%s"%s>%s内</option>' % (r, ' selected' if r == radius else '', ('%d 公里' % (r // 1000)) if r >= 1000 else ('%d 米' % r)) for r in RADII)
     reset = '<a href="/?view=homes">清除筛选</a>' if query or advanced or radius != 3000 else ''
-    stats = {}
-    for row in results:
+    district = has_longgang_handoff(db)
+    entries = []
+    for row in batch:
         places = nearby_banks(db, row['id'], radius)
         banks = sum(place['kind'] == 'bank' for place in places)
         nearest = distance_label(places[0]['distance_m']) if places else '范围内未收录'
-        stats[row['id']] = (banks, len(places) - banks, nearest)
-    entries = []
-    for row in batch:
-        banks, atms, nearest = stats[row['id']]
+        atms = len(places) - banks
         address = row['address'].split('；坐标')[0]
         if address in ('', '未知', '未知（待核对）'):
-            address = '深圳市龙岗区 · 详细地址待核实'
+            address = '详细地址待核实'
         address_esc = escape(address)
         name = escape(row['name'])
         url = '/?community=%s&amp;radius=%s&amp;kind=all' % (row['id'], radius)
@@ -790,7 +805,8 @@ def home_directory(db, communities, filters, radius):
                 banks=banks, atms=atms, nearest=nearest, url=url, arrow=icon('arrow'), arrow2=icon('arrow'),
                 version=row['version'], radius_label=(('%g 公里' % (radius / 1000)) if radius >= 1000 else ('%d 米' % radius)),
                 verification=escape(verification_state(row, check)),
-                profile_rows=profile_rows, missing_note=missing_note, evidence=verification_evidence(check)))
+                profile_rows=profile_rows, missing_note=missing_note,
+                evidence=verification_evidence(check) + (home_field_sources(db, row['id']) if district else '')))
     listing = ('<div class="directory-row directory-labels"><span>小区名称与位置</span><span></span></div><ul>' + ''.join(entries) + '</ul>') if entries else (
         '<div class="home-empty"><h3>没有找到符合条件的小区</h3><p>试试更短的名称，或清除筛选条件再找。</p><a href="/?view=homes">查看全部小区</a></div>')
     inventory = {row['kind']: row['total'] for row in db.execute('SELECT kind, COUNT(*) AS total FROM places GROUP BY kind')}
@@ -801,7 +817,7 @@ def home_directory(db, communities, filters, radius):
         result_text = '全部 <strong>%d</strong> 个已收录小区' % len(results)
     return '''
     <div class="directory">
-      <section class="page-hero"><div class="hero-copy"><span class="eyebrow">小区目录</span>
+      <section class="page-hero"><div class="hero-copy"><span class="eyebrow">%(area)s小区目录</span>
         <h1>按名称查找小区</h1>
         <p class="lead">搜小区名称，查看地址与周边银行、ATM 数量。点「看周边」打开地图。</p></div>
         <div class="hero-facts"><div class="fact-home"><strong>%(total_communities)d</strong><span>已收录小区</span></div></div></section>
@@ -814,7 +830,7 @@ def home_directory(db, communities, filters, radius):
       </form></div>
       <div class="directory-summary">%(result_text)s%(reset)s<span>%(radius_label)s内已收录网点按直线距离统计，同一网点在同一小区只计一次</span></div>
       <div class="directory-list">%(listing)s%(navigation)s</div></div>''' % dict(
-        total_communities=total_communities, search=icon('search'), query=query, options=options,
+        area='龙岗区 · ' if district else '', total_communities=total_communities, search=icon('search'), query=query, options=options,
         open=' open' if advanced else '', tune=icon('tune'), inputs=inputs, result_text=result_text, reset=reset,
         radius_label=('%d 公里' % (radius // 1000)) if radius >= 1000 else ('%d 米' % radius),
         listing=listing, navigation=navigation)
@@ -1072,8 +1088,16 @@ def explore_page(db, token, radius, is_admin, filters, map_config, communities, 
     offset, bank_nav = pager(filters, radius, community['id'], 'bank_page', len(rows), 10, 'saved-places')
     page_rows = rows[offset:offset + 10]
     counts = {k: sum(row['kind'] == k for row in rows) for k in ('bank', 'atm')}
-    nearby_homes = [row for row in communities if row['id'] != community['id'] and
-                    distance_m((community['longitude'], community['latitude']), (row['longitude'], row['latitude'])) <= radius]
+    district = has_longgang_handoff(db)
+    center = (community['longitude'], community['latitude'])
+    nearby_distances = [(distance_m(center, (row['longitude'], row['latitude'])), row)
+                        for row in communities if row['id'] != community['id']]
+    nearby_distances = sorted(((meters, row) for meters, row in nearby_distances if meters <= radius),
+                              key=lambda entry: (entry[0], entry[1]['id']))
+    nearby_homes = [row for _, row in nearby_distances[:24 if district else len(nearby_distances)]]
+    home_limit_note = ('<p>小区图层显示最近的 %d 个小区，当前范围内共收录 %d 个其他小区。</p>' %
+                       (len(nearby_homes), len(nearby_distances))
+                       if len(nearby_homes) < len(nearby_distances) else '')
     checks = latest_verifications(db)
     references = {row['place_id']: row for row in db.execute('SELECT place_id, source_id, source_url FROM place_imports')} if db.execute(
         "SELECT 1 FROM sqlite_master WHERE type='table' AND name='place_imports'").fetchone() else {}
@@ -1177,9 +1201,9 @@ def explore_page(db, token, radius, is_admin, filters, map_config, communities, 
         '<li>点列表里的网点或地图上的编号，可在地图上定位；点右侧「详情」可查看营业资料和反馈入口。</li>'
         '<li>想按距离或名称排序，用筛选条的排序下拉框。</li></ol>'
         '<p class="dialog-note">附近网点按距小区<strong>代表点</strong>的直线距离筛选，不是步行导航距离。银行与 ATM 均来自已收录数据，共 %d 个小区、%d 家银行、%d 台 ATM。</p>'
-        '<footer class="dialog-note">试点库现有 %d 个小区、%d 家银行、%d 台 ATM；尚未覆盖周边全部地点。地图银行标记与当前页同步。港中大（深圳）银行及 ATM 以园区代表点定位，入口与开放情况待确认。坐标 © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap contributors（ODbL）</a></footer></dialog>') % (
+        '<footer class="dialog-note">%s %d 个小区、%d 家银行、%d 台 ATM；尚未覆盖周边全部地点。地图银行标记与当前页同步。港中大（深圳）银行及 ATM 以园区代表点定位，入口与开放情况待确认。坐标 © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap contributors（ODbL）</a></footer>%s</dialog>') % (
             inventory.get('community', 0), inventory.get('bank', 0), inventory.get('atm', 0),
-            inventory.get('community', 0), inventory.get('bank', 0), inventory.get('atm', 0))
+            '龙岗区收录库现有' if district else '试点库现有', inventory.get('community', 0), inventory.get('bank', 0), inventory.get('atm', 0), home_limit_note)
 
     return '''<div class="atlas">
     <div class="finder">
@@ -1204,18 +1228,18 @@ def explore_page(db, token, radius, is_admin, filters, map_config, communities, 
       <section id="amap-live-results" hidden><div id="live-slot"></div><div class="caption"><span id="amap-live-count"></span><span>仅临时展示 · 不入库</span></div>
         <div id="amap-live-pager" hidden><button type="button" id="amap-prev-page">上一页</button><span id="amap-page-label"></span><button type="button" id="amap-next-page">下一页</button></div>
       </section>
-      <div class="finder-foot"><button class="community-link" type="button" data-open="community-info">%(building)s<span><small>当前所选小区</small><strong>%(community_name)s · 查看小区资料</strong></span></button><span class="finder-inventory">已收录 %(homes)d 小区<br>%(banks)d 家银行 · %(atms)d 台 ATM</span></div>
+      <div class="finder-foot"><button class="community-link" type="button" data-open="community-info">%(building)s<span><small>当前所选小区</small><strong>%(community_name)s · 查看小区资料</strong></span></button><span class="finder-inventory">%(district_label)s收录 %(homes)d 小区<br>%(banks)d 家银行 · %(atms)d 台 ATM</span></div>
     </div>
     <section class="canvas" aria-label="周边地图"><div class="map-shell">%(map)s</div>
       <div class="legend"><span>所选小区</span><span>银行</span><span>ATM</span></div>
       <button id="back-list" type="button" aria-label="返回网点列表">%(back)s 返回列表</button></section>
     %(dialog)s%(about)s</div>''' % dict(
-        homes=inventory.get('community', 0), banks=inventory.get('bank', 0), atms=inventory.get('atm', 0), pin=icon('pin'), community_options=community_options, radius_options=radius_options,
+        district_label='龙岗' if district else '已', homes=inventory.get('community', 0), banks=inventory.get('bank', 0), atms=inventory.get('atm', 0), pin=icon('pin'), community_options=community_options, radius_options=radius_options,
         kind_options=kind_options, sort_options=sort_options, search=icon('search'), info=icon('info'),
         chevron=icon('chevron'), count=caption_counts, split=caption_split,
         results=('<ul class="results-list">' + cards + '</ul>') if cards else '', empty=empty_html, nav=bank_nav,
         building=icon('grid'), community_name=escape(community['name']),
-        map=map_widget(community, page_rows, radius, map_config, location_diagram(community, page_rows, radius), school, nearby_homes),
+        map=map_widget(community, page_rows, radius, map_config, location_diagram(community, page_rows, radius), school, nearby_homes, home_limit_note=home_limit_note),
         back=icon('back'), dialog=community_dialog, about=about)
 
 
@@ -1247,6 +1271,8 @@ def jobs_page(db, hidden, filters, radius):
              '<div class="job-meta"><span class="%s">自动采集：%s</span><span>全局间隔至少 5 分钟</span><span>新地点需人工审核</span></div>'
              '<details><summary>数据来源与运行规则</summary><p>来源为 <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap / ODbL</a>。采集由部署配置选择 Overpass 服务。定时任务超时后，下一个采集时段优先补采一次；平台休眠期间可能暂停。高德实时结果只临时展示，不入库。</p></details></section>'
              '<section class="import-card"><h2>从文件生成候选</h2><p>适合内部核对过的来源批次：上传带来源及使用依据的 JSON，或直接粘贴内容。提交后同样只进入候选审核。</p>%s</section></div>') % (hidden, 'on' if auto == '已开启' else '', auto, import_panel(hidden))
+    if has_longgang_handoff(db):
+        tools = ('<p class="page-lead">当前查询库收录龙岗区交接数据。在线采集任务仍使用校园周边 3 公里的既有审核流程。</p>' + tools)
     return tools
 
 
@@ -1400,7 +1426,9 @@ def pilot_page(db, token, radius, notice, is_admin, filters, map_config=None, st
         return '<!doctype html><html lang="zh-CN"><meta charset="utf-8"><p>数据库里还没有小区记录。</p></html>'
     inventory = {row['kind']: row['total'] for row in db.execute(
         'SELECT kind, COUNT(*) AS total FROM places GROUP BY kind')}
-    community = next((row for row in communities if str(row['id']) == filters['community']), communities[0])
+    district = has_longgang_handoff(db)
+    default = next((row for row in communities if row['name'] == '中海康城花园'), communities[0]) if district else communities[0]
+    community = next((row for row in communities if str(row['id']) == filters['community']), default)
     kind = filters['kind']
     options = ''.join(f'<option value="{r}"{" selected" if r == radius else ""}>{r} 米</option>' for r in RADII)
     community_options = ''.join(
@@ -1423,7 +1451,7 @@ def pilot_page(db, token, radius, notice, is_admin, filters, map_config=None, st
         if view in ADMIN:
             for key, table in (('candidates','collection_candidates'), ('reviews','corrections'), ('inbox','facility_feedback')):
                 badges[key] = db.execute(f"SELECT count(*) FROM {table} WHERE status='pending'").fetchone()[0]
-        return shell(view, content, notice, is_admin, hidden, filters, badges, status)
+        return shell(view, content, notice, is_admin, hidden, filters, badges, status, district=district)
     if view == 'signin':
         return render(signin_page(hidden, notice))
     if view == 'explore':

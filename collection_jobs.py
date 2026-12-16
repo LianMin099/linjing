@@ -4,7 +4,8 @@ from pathlib import Path
 import sqlite3
 from datetime import datetime, timedelta, timezone
 
-from import_places import import_dataset, validate_dataset
+from import_places import has_longgang_handoff, import_dataset, validate_dataset
+from linjing_db import distance_m
 
 
 MAX_BYTES = 65536
@@ -59,6 +60,17 @@ def ensure_tables(db):
             db.execute('ALTER TABLE collection_jobs ADD COLUMN target_community_id INTEGER REFERENCES places(id)')
 
 
+def eligible_campus_regions(db):
+    """In the district database, only campus-area origins can schedule OSM work."""
+    if not has_longgang_handoff(db):
+        return None
+    school = db.execute("SELECT school_longitude,school_latitude FROM place_imports LIMIT 1").fetchone()
+    if school is None:
+        return set()
+    locations = db.execute("SELECT id,longitude,latitude FROM places WHERE kind='community'")
+    return {row['id'] for row in locations if distance_m(school, (row['longitude'],row['latitude'])) <= 3000}
+
+
 def enqueue_osm(db, retry_id=None, target_community_id=None, trigger="manual"):
     if trigger not in ("manual", "scheduled"):
         raise ValueError("Invalid task trigger")
@@ -78,6 +90,10 @@ def enqueue_osm(db, retry_id=None, target_community_id=None, trigger="manual"):
             target_community_id = prior['target_community_id']
         if target_community_id is not None and not db.execute("SELECT 1 FROM places WHERE id=? AND kind='community'", (target_community_id,)).fetchone():
             raise ValueError('采集区域小区不存在。')
+        if target_community_id is not None:
+            allowed = eligible_campus_regions(db)
+            if allowed is not None and target_community_id not in allowed:
+                raise ValueError('该小区在校园采集范围外。龙岗区已收录资料仍可查询。')
         job = db.execute("INSERT INTO collection_jobs(source_type,provider,status,created_at,target_community_id,trigger) VALUES ('upload','osm','pending',?,?,?)", (utc_now(), target_community_id, trigger))
         return job.lastrowid
 
@@ -88,7 +104,10 @@ def priority_due_regions(db):
     from linjing_db import priority_queue
     now = datetime.now(timezone.utc)
     result = []
+    allowed = eligible_campus_regions(db)
     for region in priority_queue(db):
+        if allowed is not None and region['id'] not in allowed:
+            continue
         interval = 60 if region['feedback'] else 360 if region['searches'] >= 5 else 1440
         last = db.execute("""SELECT MAX(started_at) FROM collection_jobs
             WHERE provider='osm' AND target_community_id=?""", (region['id'],)).fetchone()[0]

@@ -10,6 +10,14 @@ from urllib.parse import urlsplit
 from linjing_db import connect, distance_m, BANK_FIELDS, COMMUNITY_FIELDS, PLACE_DETAILS, ensure_place_details
 
 
+LONGGANG_SCOPE = 'longgang-handoff'
+
+
+def has_longgang_handoff(db):
+    return bool(db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='database_scope'").fetchone()
+                and db.execute("SELECT 1 FROM database_scope WHERE name=?", (LONGGANG_SCOPE,)).fetchone())
+
+
 def required_text(record, field):
     value = record.get(field)
     if not isinstance(value, str) or not value.strip():
@@ -35,7 +43,7 @@ def coordinates(record):
     return tuple(result)
 
 
-def validate_dataset(dataset):
+def validate_dataset(dataset, *, area_check=None):
     if not isinstance(dataset, dict) or dataset.get('coordinate_system') != 'WGS84':
         raise ValueError('请提供标为 WGS84 的地点数据，学校和各地点必须使用同一坐标系')
     source = source_link(dataset, 'source_url')
@@ -71,8 +79,10 @@ def validate_dataset(dataset):
                 if not isinstance(place['collected_at'], str) or not place['collected_at'].strip():
                     raise ValueError('采集时间应为非空文字或 null')
             point = coordinates(place)
-            if distance_m(center, point) > 3000:
+            if area_check is None and distance_m(center, point) > 3000:
                 raise ValueError('超过学校周边 3 公里')
+            if area_check is not None and not area_check(point):
+                raise ValueError('坐标不在交接包的龙岗区陆域内')
             if external_id in seen:
                 raise ValueError('来源编号重复')
             seen.add(external_id)
@@ -91,7 +101,7 @@ def validate_dataset(dataset):
     return (source, permission, school_source, school_permission, *center), rows
 
 
-def import_dataset(db, metadata, rows, seed_only=False):
+def import_dataset(db, metadata, rows, seed_only=False, *, provenance=None):
     """按来源编号增量合并；人工审核通过的地址不被来源数据覆盖。"""
     source, permission, school_source, school_permission, school_lon, school_lat = metadata
     ensure_place_details(db)
@@ -122,6 +132,16 @@ def import_dataset(db, metadata, rows, seed_only=False):
             changed_fields TEXT NOT NULL,
             collected_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
         )''')
+        if provenance is not None:
+            db.execute("""CREATE TABLE IF NOT EXISTS place_import_evidence (
+                place_id INTEGER PRIMARY KEY REFERENCES places(id),
+                record_id TEXT NOT NULL UNIQUE,
+                source_url TEXT NOT NULL,
+                license TEXT NOT NULL,
+                collected_at TEXT NOT NULL,
+                raw_tags_json TEXT NOT NULL,
+                record_json TEXT NOT NULL
+            )""")
         added = 0
         for external_id, kind, name, address, longitude, latitude, details in rows:
             existing = db.execute('''SELECT p.* FROM place_imports i JOIN places p ON p.id=i.place_id
@@ -165,6 +185,17 @@ def import_dataset(db, metadata, rows, seed_only=False):
                 VALUES (?, ?, ?, ?, 'WGS84', ?, ?, ?, ?)
             ''', (source, external_id, record.lastrowid, permission, school_source, school_permission, school_lon, school_lat))
             added += 1
+        if provenance is not None:
+            db.executemany("""INSERT INTO place_import_evidence
+                (place_id,record_id,source_url,license,collected_at,raw_tags_json,record_json)
+                SELECT place_id,?,?,?,?,?,? FROM place_imports
+                WHERE source_url=? AND source_id=?
+                ON CONFLICT(place_id) DO UPDATE SET
+                    record_id=excluded.record_id,source_url=excluded.source_url,
+                    license=excluded.license,collected_at=excluded.collected_at,
+                    raw_tags_json=excluded.raw_tags_json,record_json=excluded.record_json
+                WHERE record_json<>excluded.record_json""",
+                [(*provenance[external_id], source, external_id) for external_id, *_ in rows])
     return added
 
 
