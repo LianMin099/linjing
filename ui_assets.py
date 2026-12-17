@@ -263,7 +263,7 @@ if (feedbackDraft) {
   document.getElementById('fb-' + tab).checked = true;
   const form = document.querySelector('#panel-' + tab + ' form');
   for (const key of ['place_id','community','address','reason','description']) {
-    const field = key==='place_id' && tab==='address' ? document.getElementById('address-place') : form.elements.namedItem(key);
+    const field = form.elements.namedItem(key);
     if (field && draft[key]) field.value = draft[key];
   }
   document.querySelectorAll('[data-place-select]').forEach(select => {
@@ -271,13 +271,13 @@ if (feedbackDraft) {
     if (!preview) return;
     function update() {
       const option = select.selectedOptions[0];
-      if (!option) return;
+      preview.hidden = !option || !option.value;
+      if (preview.hidden) return;
       preview.querySelector('[data-preview-name]').textContent = option.textContent;
       preview.querySelector('[data-preview-address]').textContent = option.dataset.address;
       const chip = preview.querySelector('.type-chip');
       chip.className = 'type-chip ' + option.dataset.kind;
       chip.textContent = option.dataset.kindLabel;
-      if (select.id === 'address-place') document.getElementById('address-place-id').value = option.value;
     }
     select.addEventListener('change', update);
     update();
@@ -1268,4 +1268,68 @@ main{padding:16px 12px 30px}
 .v-explore .finder .filters>label .map-picker-trigger:focus-visible span{
   text-decoration:underline;text-decoration-thickness:1px;text-underline-offset:4px
 }
+
+/* Public pages share the map's identity. Leave map layout and layer controls alone. */
+.public:not(.v-explore){
+  --navy:#18372f;--blue:#205c4b;--teal:#286652;--line:#dae5df;
+  --muted:#52655e;--pale:#edf5f0;--bg:#f6f8f6;background:var(--bg)
+}
+.public:not(.v-explore) .brand i{background:#205c4b;border-radius:12px;transform:rotate(-5deg)}
+.public:not(.v-explore) #menu a[aria-current=page]{color:#205c4b;border-color:#205c4b}
+.public:not(.v-explore) :is(input,select,textarea,button){border-radius:8px}
+.public:not(.v-explore) button[type=submit]:not(.btn-secondary){background:#205c4b;color:white}
+.public:not(.v-explore) button[type=submit]:not(.btn-secondary):hover{background:#164436}
+.public:not(.v-explore) :focus-visible{outline-color:#39785e}
+.public:not(.v-explore) .page-hero{margin-bottom:16px;padding-bottom:14px}
+.public .hero-facts,.directory-row .home-actions a,.natural-homes li{background:#e7f2ec;color:#185640;border-color:#d9e9df}
+.directory-row .home-actions a:hover{background:#205c4b;color:white}
+.directory .natural-homes{background:#eef5f0;border-color:#d6e7dc;padding:15px 18px;margin:14px 0 18px;border-radius:12px}
+.directory .natural-homes h2{color:#174735;font-size:16px;margin:0 0 8px}
+.directory .natural-form textarea{background:white}
+.directory .natural-form small{color:#466254}
+.directory .directory-list,.page-feedback .fb-panels,.public .reach-summary,.public .reach-bars{border-radius:14px}
+.public .reach-summary,.public .reach-ring>div,.public .auth-art{background:#163f36}
+.public .reach-ring{background:conic-gradient(#a9e2bf var(--share),#376156 0)}
+.reach-summary .summary-big{display:flex;gap:10px;align-items:baseline;flex-wrap:wrap}
+.public .reach-tabs a[aria-current=true],.public .bar-track i,.public .count-cell b{background:#27705a;color:white}
+.public .page-feedback .fb-tabs,.v-homes .directory-labels{background:#e9f1ec;color:#355c4d}
+.public .page-feedback .fb-tabs label{color:#294e41}
+.public .page-feedback .selected-place-preview[hidden]{display:none}
+.page-feedback .fb-panel-head p{margin-bottom:8px}
+.page-feedback .fb-form .field-group{min-width:0}
+.public .auth-art .eyebrow{color:#b8e5cc}
+.internal .notice-card{gap:5px;padding:16px}
+.internal .notice-card :is(p,small){margin:3px 0;line-height:1.5}
+.internal .notice-card form{padding-top:8px}
+.internal .notice-card summary{padding:5px 0}
+.internal .notice-counts{padding:8px 2px}
+.internal .notice-counts b{font-size:21px}
+@media(min-width:980px){
+  .directory .natural-homes{display:grid;grid-template-columns:145px minmax(0,1fr);align-items:start}
+  .directory .natural-homes h2{margin:10px 0}
+  .directory .natural-homes>:not(h2){grid-column:2}
+}
+@media(max-width:700px){
+  .public:not(.v-explore) .page-hero{gap:6px;padding-bottom:9px;margin-bottom:10px}
+  .directory .page-hero{flex-direction:row;justify-content:space-between;align-items:center}
+  .directory .page-hero .lead{display:none}
+  .directory .page-hero h1{margin-bottom:0}
+  .v-homes form.directory-search{gap:8px}
+  .directory .natural-homes{padding:12px;margin:10px 0}
+  .directory .natural-form{gap:7px}
+  .directory .natural-form small{font-size:12px}
+  .directory .directory-summary{margin:10px 0}
+  .public .auth-page .auth-card{grid-row:1;order:-1}
+  .public .auth-art{padding:16px}
+  .public .auth-art h1{font-size:20px;margin:4px 0}
+  .public .auth-art .auth-points{display:none}
+  .page-feedback .fb-form{gap:10px}
+  .page-feedback .fb-panel-head p,.page-feedback .field-label .hint{display:none}
+  .page-feedback .fb-submit-row button{width:100%;min-height:44px}
+  .internal .notice-grid{gap:10px}
+  .internal .notice-card{padding:12px;gap:3px}
+  .internal .notice-card button,.internal .notice-card summary{min-height:36px}
+  .v-explore .finder .filters :is(select,.map-picker-trigger){min-height:38px}
+}
+
 """

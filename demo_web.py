@@ -669,31 +669,31 @@ def statistics_panel(db, communities, filters=None, radius=3000):
              'bank': '%d 家银行' % banks, 'atm': '%d 台 ATM' % (len(facilities) - banks)}[kind]
     kind_phrase = labels[kind]
     if kind == 'all':
-        headline = '银行或 ATM覆盖率'
+        headline = '银行或 ATM 覆盖率'
         measure = '任一家已收录的银行或任一独立 ATM 计入'
     elif kind == 'bank':
         headline = '银行网点覆盖率'
         measure = '仅统计已收录的银行营业网点，不计 ATM'
     else:
-        headline = '独立 ATM覆盖率'
+        headline = '独立 ATM 覆盖率'
         measure = '仅统计已收录的独立 ATM 设备，不计银行网点'
     panel = '''
     <div class="page-stats">
       <section class="page-hero"><div class="hero-copy"><span class="eyebrow">%(area)s网点覆盖概览</span>
         <h1>小区周边网点覆盖率</h1>
         <p class="lead">比较不同距离下，全部 %(total)d 个小区有多少能找到已收录的%(kind_phrase)s。查单个小区请前往<a href="/?view=homes">小区资料</a>。</p></div>
-        <div class="hero-facts"><div class="fact-bank"><strong>%(total)d</strong><span>纳入统计小区</span></div><div class="fact-home"><strong>%(hits)d</strong><span>1 公里内有覆盖</span></div></div></section>
+        </section>
       <div class="reach">
         <div class="reach-toolbar"><div class="reach-tools"><span class="reach-scope">收录口径：%(total)d 个小区 · %(scope)s</span>
           <div class="reach-tabs" role="group" aria-label="网点类型">%(tabs)s</div></div></div>
         <div class="reach-grid">
           <section class="reach-summary" aria-label="核心覆盖指标"><div class="summary-copy"><span class="overline">直线距离 · 1 公里内</span>
-            <h2>%(headline)s</h2><div class="summary-big"><strong>%(percent).0f%%</strong><span>的小区有网点</span></div>
-            <p class="insight">%(total)d 个小区里，<b>%(hits)d 个</b>在 1 公里直线范围内有已收录的%(kind_phrase)s，<b>%(missing)d 个</b>暂未找到。%(measure)s。</p></div>
+            <h2>%(headline)s</h2><div class="summary-big"><strong>%(hits)d</strong><span>个小区有网点</span></div>
+            <p class="insight">另有 <b>%(missing)d 个</b>小区在该范围内未找到已收录网点。%(measure)s。</p></div>
             <div class="reach-ring" style="--share:%(percent).4f%%" role="img" aria-label="%(percent).0f%% 的小区在 1 公里内有网点"><div><strong>%(percent).0f%%</strong><span>覆盖率</span></div></div></section>
-          <section class="surface reach-bars"><div class="surface-head"><div><h2>不同距离下的可达小区数</h2><span>每个距离独立统计，该距离内有任意已收录网点的小区只计一次</span></div></div>
+          <section class="surface reach-bars"><div class="surface-head"><div><h2>不同距离下的覆盖小区数</h2><span>每个距离独立统计，该距离内有任意已收录网点的小区只计一次</span></div></div>
             <ul class="coverage-bars">%(chart)s</ul>
-            <p class="bar-note">数量越多，说明越多小区能在该距离内找到已收录网点；比例 = 可达小区数 ÷ %(total)d。按参考坐标计算直线距离，不代表步行或驾车可达时间。</p></section>
+            <p class="bar-note">覆盖率 = 覆盖小区数 ÷ %(total)d。按参考坐标计算直线距离，不代表步行或驾车可达时间。</p></section>
         </div>
         <p class="reach-note">仅统计已收录的%(kind_phrase)s（%(scope)s），不代表现实中全部网点。共用同一参考点时按实际计算值为 0 米；是否设有 ATM 以独立设备表为准，不把银行内设 ATM 标注计入台数。</p>
         <section class="surface breakdown" id="breakdown"><div class="surface-head"><div><h2>逐小区覆盖明细</h2><p>点击任意小区，直接打开它的周边地图查看具体网点。</p></div>
@@ -969,17 +969,17 @@ def home_directory(db, communities, filters, radius, token='', natural=None, rel
     return '''
     <div class="directory">
       <section class="page-hero"><div class="hero-copy"><span class="eyebrow">%(area)s小区目录</span>
-        <h1>按名称查找小区</h1>
-        <p class="lead">搜小区名称，查看地址与周边银行、ATM 数量。点「看周边」打开地图。</p></div>
+        <h1>小区资料</h1>
+        <p class="lead">查地址、历史参考价和周边网点。</p></div>
         <div class="hero-facts"><div class="fact-home"><strong>%(total_communities)d</strong><span>已收录小区</span></div></div></section>
-      %(assist)s
       <div class="dir-search-card"><form class="directory-search" action="/" role="search"><input type="hidden" name="view" value="homes">%(preserved)s
-        <label class="search-input">%(search)s<span class="field-caption">按小区名称查找</span><input type="search" name="q" aria-label="小区名称" value="%(query)s" maxlength="60" placeholder="输入小区名称，例如：中海康城"></label>
-        <div class="radius-field"><span class="field-caption">统计多远内的网点</span><select aria-label="周边范围" name="radius">%(options)s</select></div>
+        <label class="search-input">%(search)s<span class="field-caption">小区名称</span><input type="search" name="q" aria-label="小区名称" value="%(query)s" maxlength="60" placeholder="例如：中海康城"></label>
+        <div class="radius-field"><span class="field-caption">网点统计范围</span><select aria-label="周边范围" name="radius">%(options)s</select></div>
         <button type="submit">搜索小区</button>
         <details%(open)s><summary>%(tune)s %(filter_title)s</summary><div>%(inputs)s<button type="submit">应用筛选</button></div>
           <small>按建成年份或参考价筛选只会匹配有该项资料的小区，缺失值不计为零。</small></details>
       </form></div>
+      %(assist)s
       <div class="directory-summary" id="home-results">%(result_text)s%(reset)s<span>%(radius_label)s内已收录网点按直线距离统计，同一网点在同一小区只计一次</span></div>
       <div class="directory-list">%(listing)s%(navigation)s</div></div>''' % dict(
         area='龙岗区 · ' if district else '', total_communities=total_communities, search=icon('search'), query=query, options=options,
@@ -1136,15 +1136,18 @@ def feedback_hub(db, hidden, community, communities, radius, kind, filters, toke
     community_options = ''.join(
         '<option value="%s"%s>%s</option>' % (row['id'], ' selected' if row['id'] == community['id'] else '', escape(row['name']))
         for row in communities)
-    other_places = options
+    choose_place = '<option value="">请选择银行网点或 ATM</option>'
+    other_places = choose_place + options
     common_hidden = form_fields(token, radius, dict(view='feedback', kind=kind)) if token else hidden
     hidden_for_form = hidden
     pending_corr = db.execute("SELECT COUNT(*) FROM corrections WHERE status='pending'").fetchone()[0]
     pending_fb = db.execute("SELECT COUNT(*) FROM facility_feedback WHERE status='pending'").fetchone()[0]
     total_places = len(places)
-    default_place = places[0] if places else None
-
-    first = default_place
+    def place_preview(tab):
+        return ('<div class="selected-place-preview" hidden data-preview="%s" aria-live="polite">'
+                '<div class="preview-top"><span class="preview-label">当前收录</span><span class="type-chip"></span></div>'
+                '<strong data-preview-name></strong><p class="preview-address"><b>当前地址</b>'
+                '<span data-preview-address></span></p></div>' % tab)
 
     def correction_form(action_note=''):
         opts = ''
@@ -1154,12 +1157,9 @@ def feedback_hub(db, hidden, community, communities, radius, kind, filters, toke
                 place['id'], place['kind'], 'ATM' if place['kind'] == 'atm' else '银行网点', escape(place['address'], quote=True), escape(label))
         return (
             '<form class="fb-form" method="post" action="/correction">' + hidden_for_form
-            + '<input type="hidden" name="place_id" id="address-place-id" value="%s">' % (first['id'] if first else '')
             + '<div class="field-group"><label class="field-label" for="address-place">选择要纠错的地点<span class="req">*</span><span class="hint">先选网点，再填写正确地址</span></label>'
-            + '<select id="address-place" required data-place-select="address" aria-label="要纠错的地点">' + opts + '</select></div>'
-            + ('<div class="selected-place-preview" data-preview="address" aria-live="polite"><div class="preview-top"><span class="preview-label">当前收录</span>'
-               + kind_chip(first['kind']) + '</div><strong data-preview-name>%s</strong><p class="preview-address"><b>当前地址</b><span data-preview-address>%s</span></p></div>'
-               % (escape(first['name']), escape(first['address'])) if first else '')
+            + '<select id="address-place" name="place_id" required data-place-select="address" aria-label="要纠错的地点">' + choose_place + opts + '</select></div>'
+            + place_preview('address')
             + '<div class="field-group"><label class="field-label" for="correction-address">建议的正确地址<span class="req">*</span><span class="hint">如门牌号、楼栋或入口位置</span></label>'
             + '<input id="correction-address" name="address" maxlength="100" required autocomplete="off" placeholder="例如：深圳市龙岗区……路 12 号 1 栋"></div>'
             + '<div class="field-group"><label class="field-label" for="correction-reason">纠错依据<span class="req">*</span><span class="hint">告诉我们你依据什么</span></label>'
@@ -1186,9 +1186,7 @@ def feedback_hub(db, hidden, community, communities, radius, kind, filters, toke
         + '<input type="hidden" name="feedback_kind" value="closure">'
         + '<div class="field-group"><label class="field-label" for="closure-place">选择疑似停业的地点<span class="req">*</span></label>'
         + '<select id="closure-place" name="place_id" required data-place-select="closure">' + other_places + '</select></div>'
-        + ('<div class="selected-place-preview" data-preview="closure" aria-live="polite"><div class="preview-top"><span class="preview-label">当前收录</span>'
-           + kind_chip(first['kind']) + '</div><strong data-preview-name>%s</strong><p class="preview-address"><b>当前地址</b><span data-preview-address>%s</span></p></div>'
-           % (escape(first['name']), escape(first['address'])) if first else '')
+        + place_preview('closure')
         + '<div class="field-group"><label class="field-label" for="closure-community">它通常服务哪个小区？<span class="req">*</span><span class="hint">用于通知管理员核实范围</span></label>'
         + '<select id="closure-community" name="community" required>' + community_options + '</select></div>'
         + '<div class="field-group"><label class="field-label" for="closure-description">停业依据<span class="req">*</span><span class="hint">3–200 字</span></label>'
@@ -1214,7 +1212,7 @@ def feedback_hub(db, hidden, community, communities, radius, kind, filters, toke
         + '<label for="fb-missing" class="fb-tab-label"><span class="icon">' + icon('chat') + '</span><span><strong>补充网点</strong><small>这里少收录了一家</small></span></label>'
         + '</div>'
         + '<div class="fb-panels">'
-        + '<section class="fb-panel" id="panel-address" role="tabpanel"><div class="fb-panel-head"><h2>纠正地址</h2><p>从收录的银行或 ATM 中选一个，写上新地址和依据。</p></div>' + correction_form() + '</section>'
+        + '<section class="fb-panel" id="panel-address" role="tabpanel"><div class="fb-panel-head"><h2>纠正地址</h2><p>选好网点后，请先核对当前地址。</p></div>' + correction_form() + '</section>'
         + '<section class="fb-panel" id="panel-closure" role="tabpanel"><div class="fb-panel-head"><h2>报告疑似停业</h2><p>选一个网点，告诉我们它为什么可能已经不在了。</p></div>' + closure_form + '</section>'
         + '<section class="fb-panel" id="panel-missing" role="tabpanel"><div class="fb-panel-head"><h2>补充银行或 ATM</h2><p>告诉我们哪个小区附近有遗漏的网点，管理员会核实后再决定是否入库。</p></div>' + missing_form + '</section>'
         + '</div></div></div>'
@@ -1403,7 +1401,7 @@ def explore_page(db, token, radius, is_admin, filters, map_config, communities, 
 
 def signin_page(hidden, notice):
     art = ('<section class="auth-art"><span class="eyebrow">邻境管理中心</span>'
-           '<h1>让每一条资料，<br>都有据可查。</h1>'
+           '<h1>邻境管理工作台</h1>'
            '<p class="lead">审核新采集地点，处理地址纠错与停业反馈，也可以回看每一次变更。</p>'
            '<ul class="auth-points"><li>候选入库前人工确认</li><li>审核前保留当前地点资料</li>'
            '<li>地点版本和核验证据可以回看</li></ul></section>')
