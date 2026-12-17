@@ -29,6 +29,7 @@ from ui_assets import icon, shell, PUBLIC, ADMIN, ADMIN_HINTS
 from datetime import datetime, timedelta, timezone
 from demo_workflow import seed_demo
 from collect_public_notices import WEB_NOTICES, fetch_notice
+from hashlib import sha256
 from collect_longcheng import PERMISSION, stage_community_notice
 from collection_jobs import utc_now
 from collection_jobs import (COMMUNITY_NOTICE_SOURCES, create_file_job, create_upload_job, ensure_tables,
@@ -54,7 +55,13 @@ NOTICES = {'submitted': '建议已提交。审核通过前，查询仍显示原�
 ADMIN_COOKIE = 'linjing_admin'
 PLACE_TYPES = {'all': '银行和 ATM', 'bank': '仅银行网点', 'atm': '仅 ATM'}
 FORM_PATHS = ('/collect-notice', '/correction', '/review', '/login', '/logout', '/import', '/verify', '/candidate', '/retry', '/collect-osm', '/facility-feedback', '/facility-review', '/collect-region', '/collect-priority')
+FORM_PATHS += ('/notice-package',)
 MAX_IMPORT_BYTES = 65536
+NOTICE_PACKAGES = {
+    '1ee73a14e5233b3e44ca002a60c78c232e1368e7b16c3f9501e860f75b9c508d': 'longcheng',
+    '4edc8df5e8512ef7a5de1d5473c998ff54d2b87c2dc8b572d79774105ecc9694': 'longgang_education',
+    '54b39e69b77be9df0f3b9a6e5fd36b047264434285d093203b9a068506074488': 'shenzhen_green_property',
+}
 
 
 def form_fields(token, radius, filters=None):
@@ -426,7 +433,7 @@ document.getElementById("import-file").addEventListener("change", async (event) 
 def collection_panel(db, hidden, filters, radius=3000):
     filters = dict(filters or {}, view='candidates', radius=radius)
     job = filters.get('job_id')
-    pending = db.execute("""SELECT c.*, j.provider FROM collection_candidates c
+    pending = db.execute("""SELECT c.*, j.provider, j.trigger FROM collection_candidates c
         JOIN collection_jobs j ON j.id=c.job_id WHERE c.status='pending'
         AND (? IS NULL OR c.job_id=?) ORDER BY c.id DESC""", (job or None, job or None))
     rows = []
@@ -457,6 +464,8 @@ def collection_panel(db, hidden, filters, radius=3000):
         terms = escape(item.get('permission_url', snapshot.get('permission_url', '')))
         name = escape(item['name'])
         source = notice_source[1] if notice_source else ('OpenStreetMap' if record['provider'] == 'osm' else '文件导入')
+        if record['trigger'] == 'offline':
+            source += ' · 离线导入'
         address = escape(item['address'])
         lat, lon = item['latitude'], item['longitude']
         coordinates_label = '库内 WGS84 参考坐标' if notice_source else 'WGS84 参考坐标'
@@ -540,8 +549,12 @@ def jobs_panel(db, hidden, filters, overview=False):
         if pending_count:
             action = '<a href="/?view=candidates&amp;job_id=%s">审核本批 %s 条 →</a>' % (job['id'], pending_count)
         detail = ('<details><summary>%s</summary><small>任务 #%s · %s · 来源 %s%s</small></details>'
-                  % (area_label, job['id'], '定时' if job['trigger'] == 'scheduled' else '手动', provider_name,
+                  % (area_label, job['id'], {'scheduled':'定时','offline':'离线导入'}.get(job['trigger'], '手动'), provider_name,
                      ('<br>结束 %s<br><span style="color:#9b3c33">%s</span>' % (local_time(job['finished_at']), escape(job['error']))) if job['error'] else ('<br>完成 %s 北京时间' % local_time(job['finished_at']) if job['finished_at'] else '')))
+        if job['trigger'] == 'offline':
+            detail += ('<details><summary>离线包摘要</summary><small style="overflow-wrap:anywhere">'
+                       '文件 SHA-256<br>%s<br>官网响应 SHA-256<br>%s</small></details>'
+                       % (escape(job['source_path']), escape(job['response_sha256'])))
         rows += ('<tr><td data-label="区域 / 来源">%s</td><td data-label="开始时间（北京时间）">%s</td>'
                  '<td data-label="状态">%s</td><td data-label="新候选">%s</td><td data-label="操作">%s</td></tr>'
                  % (detail, local_time(job['started_at']), status_badge(status, label, tone), job['candidate_count'], action or '<span style="color:#9aa69d">—</span>'))
@@ -1409,6 +1422,33 @@ def _metric(key, label, value, hint, symbol, tone=''):
             % ((' metric-' + tone) if tone else '', key, icon(symbol), icon('arrow'), escape(label), value, escape(hint)))
 
 
+def offline_form(hidden):
+    return f"""<details style="margin:14px 0;padding:14px 18px;background:#f0f6fa;border-radius:10px">
+    <summary style="font-weight:600;font-size:15px;cursor:pointer">离线导入采集包</summary>
+    <p>在线采集失败时，选择一份已登记的 JSON 文件。校验后只生成待审核候选，不会直接修改小区资料。</p>
+    <form action="/notice-package" method="post" style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">{hidden}
+    <input aria-label="采集包" type="file" accept=".json" required style="flex:1 1 260px;min-width:0;max-width:100%">
+    <input type="hidden" name="package"><button disabled>校验并生成候选</button>
+    <span role="status"></span></form>
+    <script>
+    (()=>{{
+      const form=document.currentScript.previousElementSibling, picker=form.querySelector('[type=file]');
+      const button=form.querySelector('button'), data=form.elements.namedItem('package'), note=form.querySelector('[role=status]');
+      picker.onchange=async()=>{{
+        button.disabled=true; data.value=''; note.textContent='';
+        const file=picker.files[0];
+        if(!file)return;
+        if(file.size>{MAX_IMPORT_BYTES}){{note.textContent='文件不能超过 64 KB';return;}}
+        try{{
+          const text=await file.text();
+          if(picker.files[0]!==file)return;
+          data.value=text; button.disabled=false;
+        }}catch{{note.textContent='读取失败，请重新选择';}}
+      }};
+    }})();
+    </script></details>"""
+
+
 def notice_cards(db, hidden):
     cards = []
     for provider, (url, _, title, scope) in WEB_NOTICES.items():
@@ -1422,6 +1462,12 @@ def notice_cards(db, hidden):
         stamp = local_time(job['created_at']) if job else '暂无记录'
         count = str(job['candidate_count']) if job and job['status']=='success' else '—'
         detail = ''
+        if job and job['trigger'] == 'offline':
+            stamp = '导入时间　' + stamp
+            state = '导入完成' if job['status']=='success' else '导入失败'
+            detail = '<details><summary>离线包 · SHA-256</summary><code>%s</code></details>' % escape(job['source_path'])
+        else:
+            stamp = '最近采集　' + stamp
         if job and job['error']:
             detail = '<p role="alert">' + escape(job['error']) + '</p>'
         if job and job['response_sha256']:
@@ -1435,12 +1481,12 @@ def notice_cards(db, hidden):
           <div class="row"><h3>{title}</h3><span class="notice-state">{state}</span></div>
           <a href="{escape(url)}" target="_blank" rel="noreferrer">{publisher} ↗</a>
           <p>{scope}</p><div class="notice-counts"><div><b>{count}</b>本批新增</div><div><b>{pending}</b>待审核</div></div>
-          <small>最近采集　{stamp}</small>{detail}
-          <form action="/collect-notice" method="post">{hidden}{action}{review}</form></article>''')
+          <small>{stamp}</small>{detail}
+          <form action="/collect-notice" method="post" style="margin-top:auto">{hidden}{action}{review}</form></article>''')
     return ('<section class="official-sources"><div class="row"><h2>官方资料采集</h2>'
             '<a href="/?view=jobs">刷新状态</a></div>'
             '<p>只匹配校园 3 公里内已收录的同名小区。采集结果经审核后才会更新资料。</p>'
-            '<div class="notice-grid">' + ''.join(cards) + '</div>'
+            '<div class="notice-grid">' + ''.join(cards) + '</div>' + offline_form(hidden) +
             '<details><summary>使用依据与范围</summary><p>每个来源至少间隔 5 分钟。仅提取公开事实和出处，不转载全文。'
             '招生地段按年度公示，绿色物业按授予时间记录。审核时请核对发布机构的使用条件。'
             '<a href="' + PERMISSION + '" target="_blank" rel="noreferrer">著作权法第五条参考 ↗</a></p></details></section>')
@@ -1754,6 +1800,30 @@ class LocalDemoServer(ThreadingHTTPServer):
         finally:
             self.app_lock.release()
 
+    def import_notice(self, raw):
+        data = raw.encode('utf8')
+        digest = sha256(data).hexdigest()
+        provider = NOTICE_PACKAGES.get(digest)
+        if len(data) > MAX_IMPORT_BYTES or not provider:
+            raise ValueError('文件未登记或内容已改变，请选择原始离线采集包。')
+        package = json.loads(raw)
+        if (provider != package['provider'] or package['source_url'] != WEB_NOTICES[provider][0]
+                or package['permission_url'] != PERMISSION):
+            raise ValueError('来源信息不匹配。')
+        if provider in self.notice_work:
+            raise ValueError('该来源正在采集，请等待任务结束。')
+        if self.db.execute("SELECT 1 FROM collection_jobs WHERE provider=? AND response_sha256=? "
+                           "AND status='success'", (provider, package['response_sha256'])).fetchone():
+            raise ValueError('此来源的同一份资料已处理，请查看已有批次。')
+        now = utc_now()
+        with self.db:
+            job = self.db.execute("INSERT INTO collection_jobs(source_type,status,created_at,started_at,"
+                                  "provider,trigger,source_path,response_sha256) "
+                                  "VALUES ('upload','pending',?,?,?,'offline',?,?)",
+                                  (now, now, provider, digest, package['response_sha256'])).lastrowid
+        return stage_community_notice(self.db, provider, package['source_url'], package['facts'],
+                                      job, package['collected_at'])
+
     def start_notice(self, provider):
         if provider not in WEB_NOTICES:
             raise ValueError('请选择已登记的公开来源。')
@@ -2011,7 +2081,7 @@ class DemoHandler(BaseHTTPRequestHandler):
             if len(origins) != 1 or origins[0].lower() not in self.allowed_origins():
                 self.send_error(403)
                 return
-        admin_only = self.path in ('/collect-notice', '/import', '/verify', '/candidate', '/retry', '/collect-osm',
+        admin_only = self.path in ('/notice-package', '/collect-notice', '/import', '/verify', '/candidate', '/retry', '/collect-osm',
                                    '/facility-review', '/collect-region', '/collect-priority')
         if admin_only or bridge or manage:
             with self.server.app_lock:
@@ -2020,7 +2090,7 @@ class DemoHandler(BaseHTTPRequestHandler):
                     return
         try:
             length = int(self.headers.get('Content-Length', '0'))
-            max_length = MAX_IMPORT_BYTES * 3 + 4096 if self.path == '/import' else 4096
+            max_length = MAX_IMPORT_BYTES * 3 + 4096 if self.path in ('/import','/notice-package') else 4096
             if not 0 < length <= max_length:
                 raise ValueError('表单内容超出限制。')
             body = self.rfile.read(length)
@@ -2154,6 +2224,11 @@ class DemoHandler(BaseHTTPRequestHandler):
                 filters['view'] = routes.get(self.path,filters['view'])
                 if filters['view'] == 'feedback' and self.path in ('/facility-feedback','/correction'):
                     filters['feedback_tab'] = 'address' if self.path == '/correction' else fields.get('feedback_kind',[''])[0]
+            if self.path == '/notice-package':
+                filters['view'] = 'jobs'
+                count = self.server.import_notice(fields.get('package', [''])[0])
+                self.send_page(radius, notice=f'离线导入完成，新增 {count} 条待审核候选。', filters=filters)
+                return
             if self.path == '/collect-notice':
                 provider = fields.get('provider', [''])[0]
                 self.server.start_notice(provider)

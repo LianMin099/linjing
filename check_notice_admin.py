@@ -10,6 +10,7 @@ from collection_jobs import COMMUNITY_NOTICE_SOURCES
 from collect_longcheng import stage_community_notice
 
 def main():
+    offline = Path(sys.argv[2]) if len(sys.argv)>2 else None
     path=Path(sys.argv[1]).resolve()
     assert not path.exists()
     report=backup_database(Path('data/preview-longgang.sqlite'),path)
@@ -33,7 +34,7 @@ def main():
                 raise AssertionError(route)
             token=re.search('name="token" value="([^"]+)"',page('/?view=signin'))[1]
             form=dict(token=token,view='jobs',radius=3000)
-            route='/collect-notice'
+            route='/notice-package' if offline else '/collect-notice'
             denied(403,route,**form,provider='longcheng')
             page('/login',**form,code=password)
             assert page('/?view=jobs').count('class="notice-card"')==3
@@ -43,7 +44,14 @@ def main():
                 db.row_factory=sqlite3.Row
                 used=set()
                 for provider,(field,publisher) in COMMUNITY_NOTICE_SOURCES.items():
-                    page(route,**form,provider=provider)
+                    if offline:
+                        raw=(offline/(provider+'.json')).read_text(encoding='utf8')
+                        denied(400,route,**form,package=raw+' ')
+                        result=page(route,**form,package=raw)
+                        assert '离线导入完成' in result and '校验并生成候选' in result
+                        denied(400,route,**form,package=raw)
+                    else:
+                        page(route,**form,provider=provider)
                     denied(400,route,**form,provider=provider)
                     for _ in range(110):
                         job=db.execute("select * from collection_jobs where provider=? order by id desc",(provider,)).fetchone()
@@ -52,6 +60,10 @@ def main():
                     print(provider,job['status'],job['candidate_count'],job['error'],job['response_sha256'],flush=True)
                     if not job['candidate_count']:continue
                     batch=page('/?view=candidates&job_id='+str(job['id']))
+                    if offline:
+                        assert job['trigger']=='offline' and '离线导入' in batch
+                        assert job['response_sha256']==json.loads(raw)['response_sha256']
+                        assert job['candidate_count']==len(json.loads(raw)['facts'])
                     assert publisher in batch
                     candidates=db.execute("select * from collection_candidates where job_id=?",(job['id'],)).fetchall()
                     with closing(sqlite3.connect(':memory:')) as replay:
@@ -61,6 +73,8 @@ def main():
                         assert stage_community_notice(replay,provider,candidates[0]['source_url'],values)==0
                     c=next((row for row in candidates if row['source_id'] not in used),candidates[0])
                     item=json.loads(c['dataset_json'])['places'][0]
+                    if offline:
+                        assert item['collected_at']==json.loads(raw)['collected_at']
                     used.add(c['source_id'])
                     approval=dict(token=token,view='candidates',candidate_id=c['id'],decision='accept')
                     denied(400,'/candidate',**approval)

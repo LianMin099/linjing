@@ -102,7 +102,7 @@ def fetch_directory():
     return fetch_public_document(SOURCE, MAX_RESPONSE)
 
 
-def stage_community_notice(db, provider, source_url, values, job=None):
+def stage_community_notice(db, provider, source_url, values, job=None, collected_at=None):
     field = COMMUNITY_NOTICE_SOURCES[provider][0]
     school = json.loads((ROOT / 'samples/pilot_osm.json').read_text(encoding='utf-8'))['school']
     places = db.execute("SELECT * FROM places WHERE kind='community' ORDER BY id").fetchall()
@@ -118,7 +118,7 @@ def stage_community_notice(db, provider, source_url, values, job=None):
         candidates.append(dict(
             source_id=name, kind='community', name=name, address=place['address'],
             longitude=place['longitude'], latitude=place['latitude'],
-            collected_at=utc_now(), **{field: value},
+            collected_at=collected_at or utc_now(), **{field: value},
             target_place_id=place['id'], target_version=place['version'],
         ))
     if not candidates:
