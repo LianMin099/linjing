@@ -1454,8 +1454,12 @@ def notice_cards(db, hidden):
     for provider, (url, _, title, scope) in WEB_NOTICES.items():
         publisher = COMMUNITY_NOTICE_SOURCES[provider][1]
         job = db.execute("SELECT * FROM collection_jobs WHERE provider=? ORDER BY id DESC LIMIT 1", (provider,)).fetchone()
-        pending = db.execute("SELECT COUNT(*) FROM collection_candidates c JOIN collection_jobs j ON j.id=c.job_id "
-                             "WHERE j.provider=? AND c.status='pending'", (provider,)).fetchone()[0]
+        totals = dict(db.execute("SELECT c.status,COUNT(*) FROM collection_candidates c "
+                                 "JOIN collection_jobs j ON j.id=c.job_id WHERE j.provider=? "
+                                 "GROUP BY c.status", (provider,)))
+        pending = totals.get('pending', 0)
+        accepted = totals.get('accepted', 0)
+        rejected = totals.get('rejected', 0)
         running = job and job['status'] in ('pending','running')
         state = '采集中' if running else ('未采集' if not job else '采集完成' if job['status']=='success' else '采集失败')
         tone = 'active' if running else 'idle' if not job else job['status']
@@ -1463,11 +1467,15 @@ def notice_cards(db, hidden):
         count = str(job['candidate_count']) if job and job['status']=='success' else '—'
         detail = ''
         if job and job['trigger'] == 'offline':
-            stamp = '导入时间　' + stamp
+            first = db.execute("SELECT dataset_json FROM collection_candidates WHERE job_id=? "
+                               "ORDER BY id LIMIT 1", (job['id'],)).fetchone()
+            collected = json.loads(first[0])['places'][0].get('collected_at') if first else None
+            stamp = '采集时间　' + local_time(collected) + '<br>导入时间　' + stamp
             state = '导入完成' if job['status']=='success' else '导入失败'
             detail = '<details><summary>离线包 · SHA-256</summary><code>%s</code></details>' % escape(job['source_path'])
         else:
-            stamp = '最近采集　' + stamp
+            stamp = ('采集开始　' + stamp + '<br>采集结束　' + local_time(job['finished_at'])
+                     if job else '暂无采集记录')
         if job and job['error']:
             detail = '<p role="alert">' + escape(job['error']) + '</p>'
         if job and job['response_sha256']:
@@ -1480,12 +1488,14 @@ def notice_cards(db, hidden):
         cards.append(f'''<article class="notice-card" data-source="{provider}" data-state="{tone}">
           <div class="row"><h3>{title}</h3><span class="notice-state">{state}</span></div>
           <a href="{escape(url)}" target="_blank" rel="noreferrer">{publisher} ↗</a>
-          <p>{scope}</p><div class="notice-counts"><div><b>{count}</b>本批新增</div><div><b>{pending}</b>待审核</div></div>
+          <p>{scope}</p><div class="notice-counts"><div><b>{sum(totals.values())}</b>累计候选</div>
+          <div><b>{accepted}</b>已批准</div><div><b>{pending}</b>待审核</div><div><b>{rejected}</b>已驳回</div></div>
+          <small>{'最近任务 #' + str(job['id']) + ' · 本批新增 ' + count if job else '尚未启动任务'}</small>
           <small>{stamp}</small>{detail}
           <form action="/collect-notice" method="post" style="margin-top:auto">{hidden}{action}{review}</form></article>''')
     return ('<section class="official-sources"><div class="row"><h2>官方资料采集</h2>'
             '<a href="/?view=jobs">刷新状态</a></div>'
-            '<p>只匹配校园 3 公里内已收录的同名小区。采集结果经审核后才会更新资料。</p>'
+            '<p>在线采集或导入离线包，审核通过后才更新资料。仅匹配校园 3 公里内已收录的小区。时间均为北京时间。</p>'
             '<div class="notice-grid">' + ''.join(cards) + '</div>' + offline_form(hidden) +
             '<details><summary>使用依据与范围</summary><p>每个来源至少间隔 5 分钟。仅提取公开事实和出处，不转载全文。'
             '招生地段按年度公示，绿色物业按授予时间记录。审核时请核对发布机构的使用条件。'
