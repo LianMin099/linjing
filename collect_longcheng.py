@@ -8,8 +8,11 @@ import json
 import os
 from pathlib import Path
 import re
+import socket
 import sqlite3
+import ssl
 import subprocess
+from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 from collection_jobs import COMMUNITY_NOTICE_SOURCES, create_upload_job, run_job, ensure_tables, utc_now
@@ -44,6 +47,17 @@ def affiliations(page):
     return {name: next(iter(groups)) for name, groups in result.items() if len(groups) == 1}
 
 
+def _http_failure(status):
+    hint = {
+        401: '需要授权，请暂停采集',
+        403: '访问被拒绝，请核实来源访问限制和托管出口',
+        404: '未找到文件，请核实公告地址',
+        410: '文件已移除，请核实来源',
+        429: '请求受限，请暂停采集并遵守来源限频',
+    }.get(status, '服务或网关异常，请稍后核实' if 500 <= status < 600 else '请核实来源和网络')
+    return ValueError('公开资料下载失败（HTTP {}）。{}'.format(status, hint))
+
+
 def fetch_public_document(url, max_response):
     user_agent = 'LinjingStudentPilot/1.0 (https://github.com/LianMin099/linjing)'
     if os.name == 'nt':
@@ -51,16 +65,34 @@ def fetch_public_document(url, max_response):
         curl = Path(os.environ.get('SystemRoot', r'C:\Windows')) / 'System32' / 'curl.exe'
         result = subprocess.run(
             [str(curl), '--fail', '--silent', '--max-time', '40', '--max-filesize',
-             str(max_response), '--user-agent', user_agent, url],
+             str(max_response), '--user-agent', user_agent, '--write-out', '%{http_code}', url],
             stdout=subprocess.PIPE,
         )
+        data, code = result.stdout[:-3], result.stdout[-3:]
+        if code.isdigit() and 300 <= int(code) <= 599:
+            raise _http_failure(int(code))
         if result.returncode:
             raise ValueError('公开资料下载失败（curl 退出代码 {}）。'.format(result.returncode))
-        data = result.stdout
+        if len(code) != 3 or not code.isdigit() or not 200 <= int(code) < 300:
+            raise ValueError('公开资料下载未返回有效的 HTTP 状态码。')
     else:
         request = Request(url, headers={'User-Agent': user_agent})
-        with urlopen(request, timeout=40) as response:
-            data = response.read(max_response + 1)
+        try:
+            with urlopen(request, timeout=40) as response:
+                data = response.read(max_response + 1)
+        except HTTPError as exc:
+            exc.close()
+            raise _http_failure(exc.code) from None
+        except (URLError, OSError) as exc:
+            reason = getattr(exc, 'reason', exc)
+            hint = '连接失败'
+            if isinstance(reason, ssl.SSLError):
+                hint = 'TLS 连接失败，请核实证书和网络'
+            elif isinstance(reason, socket.gaierror):
+                hint = 'DNS 解析失败，请核实网络'
+            elif isinstance(reason, (socket.timeout, TimeoutError)):
+                hint = '连接或读取超时'
+            raise ValueError('公开资料下载失败（{}）。'.format(hint)) from None
     if len(data) > max_response:
         raise ValueError('公开资料响应超过 {} KiB。'.format(max_response // 1024))
     return data
