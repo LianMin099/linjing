@@ -14,7 +14,7 @@ from urllib.request import HTTPCookieProcessor, Request, build_opener
 
 FILES = ('run_pilot.py', 'demo_web.py', 'demo_workflow.py', 'import_places.py',
          'linjing_db.py', 'live_map.py', 'map_config.py', 'ui_assets.py', 'collection_jobs.py', 'collect_osm.py',
-         'natural_home_search.py',
+         'natural_home_search.py', 'collect_longcheng.py', 'collect_public_notices.py',
          'samples/pilot_osm.json', 'samples/finals_reviewed_osm.json', 'samples/finals_review_evidence.json')
 
 

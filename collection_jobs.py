@@ -49,6 +49,9 @@ def ensure_tables(db):
         );
         CREATE INDEX IF NOT EXISTS collection_candidates_status ON collection_candidates(status);
     ''')
+    if 'response_sha256' not in {r[1] for r in db.execute('PRAGMA table_info(collection_jobs)')}:
+        with db:
+            db.execute('ALTER TABLE collection_jobs ADD COLUMN response_sha256 TEXT')
     if 'provider' not in {r[1] for r in db.execute('PRAGMA table_info(collection_jobs)')}:
         with db:
             db.execute('ALTER TABLE collection_jobs ADD COLUMN provider TEXT')

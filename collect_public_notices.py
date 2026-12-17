@@ -9,7 +9,7 @@ from pathlib import Path
 import re
 import sqlite3
 
-from collect_longcheng import fetch_public_document, stage_community_notice
+from collect_longcheng import SOURCE, MAX_RESPONSE, affiliations, fetch_public_document, stage_community_notice
 from collection_jobs import ensure_tables
 from linjing_db import connect
 
@@ -80,6 +80,22 @@ NOTICES = {
     'longgang_education': (EDUCATION_URL, primary_school_notices),
     'shenzhen_green_property': (PROPERTY_URL, green_property_notices),
 }
+
+
+WEB_NOTICES = {
+    'longcheng': (SOURCE, lambda raw: affiliations(raw.decode('utf-8-sig')), '所属社区', '社区名录'),
+    'longgang_education': (*NOTICES['longgang_education'], '招生地段', '2026 年小学招生公示'),
+    'shenzhen_green_property': (*NOTICES['shenzhen_green_property'], '绿色物业', '历史评价与授予年月'),
+}
+
+
+def fetch_notice(provider):
+    url, parse, _, _ = WEB_NOTICES[provider]
+    raw = fetch_public_document(url, MAX_RESPONSE if provider == 'longcheng' else 2 * 1024 * 1024)
+    values = parse(raw)
+    if not values:
+        raise ValueError('来源未解析到有效条目，请核对原文格式。')
+    return values, sha256(raw).hexdigest()
 
 
 def main():

@@ -12,7 +12,7 @@ import sqlite3
 import subprocess
 from urllib.request import Request, urlopen
 
-from collection_jobs import COMMUNITY_NOTICE_SOURCES, create_upload_job, ensure_tables, utc_now
+from collection_jobs import COMMUNITY_NOTICE_SOURCES, create_upload_job, run_job, ensure_tables, utc_now
 from import_places import coordinates, distance_m
 from linjing_db import connect
 
@@ -70,7 +70,7 @@ def fetch_directory():
     return fetch_public_document(SOURCE, MAX_RESPONSE)
 
 
-def stage_community_notice(db, provider, source_url, values):
+def stage_community_notice(db, provider, source_url, values, job=None):
     field = COMMUNITY_NOTICE_SOURCES[provider][0]
     school = json.loads((ROOT / 'samples/pilot_osm.json').read_text(encoding='utf-8'))['school']
     places = db.execute("SELECT * FROM places WHERE kind='community' ORDER BY id").fetchall()
@@ -90,10 +90,16 @@ def stage_community_notice(db, provider, source_url, values):
             target_place_id=place['id'], target_version=place['version'],
         ))
     if not candidates:
+        if job is not None:
+            with db:
+                db.execute("UPDATE collection_jobs SET status='success',finished_at=?,run_count=1 WHERE id=?", (utc_now(),job))
         return 0
     dataset = dict(source_url=source_url, permission_url=PERMISSION, coordinate_system='WGS84',
                    school=school, places=candidates)
-    job = create_upload_job(db, dataset, provider=provider)
+    if job is None:
+        job = create_upload_job(db, dataset, provider=provider)
+    else:
+        run_job(db, job, dataset)
     record = db.execute('SELECT status,candidate_count,error FROM collection_jobs WHERE id=?', (job,)).fetchone()
     if record['status'] != 'success':
         raise ValueError(record['error'] or '候选生成失败。')

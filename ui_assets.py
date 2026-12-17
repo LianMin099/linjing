@@ -88,6 +88,27 @@ def shell(view, content, notice, signed, hidden, filters, badges=None, status=20
 
 
 SCRIPT = """
+if (document.querySelector('.notice-card[data-state=active]')) {
+  const refreshNotices = async () => {
+    try {
+      const response = await fetch(location.href, {cache:'no-store'});
+      if (!response.ok) return;
+      const doc = new DOMParser().parseFromString(await response.text(), 'text/html');
+      document.querySelectorAll('.notice-card[data-state=active]').forEach(card => {
+        const updated = doc.querySelector('.notice-card[data-source="' + card.dataset.source + '"]');
+        if (updated && updated.dataset.state !== 'active') card.replaceWith(updated);
+      });
+      for (const selector of ['#notice-history','a[href*="view=candidates"] .nav-count']) {
+        const updated = doc.querySelector(selector), current = document.querySelector(selector);
+        if (updated && current) current.replaceWith(updated);
+        else if (updated) document.querySelector('nav a[href*="view=candidates"]')?.append(updated);
+      }
+      if (doc.querySelector('.notice-card[data-state=active]')) setTimeout(refreshNotices, 2000);
+    } catch (_) { /* Manual refresh remains available. */ }
+  };
+  setTimeout(refreshNotices, 1500);
+}
+
 document.querySelectorAll('.reverse-homes').forEach(box => {
   const search = box.querySelector('input'), radius = box.querySelector('select');
   const pages = box.querySelector('.reverse-pages');
@@ -1206,6 +1227,22 @@ main{padding:16px 12px 30px}
 .canvas:not(.show-nearby) .legend .nearby-key{display:none}
 .canvas .legend .nearby-key:before{background:#476b88}
 @media(max-width:420px){.canvas.show-nearby .legend{font-size:10px;gap:6px;flex-wrap:wrap;max-width:calc(100% - 85px)}}
+.official-sources{margin-bottom:22px;color:#183954}
+.official-sources>p,.notice-card p,.notice-card small{color:#506579;margin:6px 0 12px;font-size:13px}
+.notice-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px;margin:14px 0}
+.notice-card{padding:18px;background:white;border:1px solid #d8e3eb;border-radius:12px;display:flex;flex-direction:column;gap:6px}
+.notice-card h3{margin:0;font-size:18px}
+.notice-card a,.official-sources summary{font-size:13px;color:#215879}
+.notice-state{font-size:12px;padding:4px 9px;border-radius:20px;background:#eef3f7;color:#40566a}
+[data-state=success] .notice-state{background:#e2f5ef;color:#126049}
+[data-state=failed] .notice-state,.notice-card [role=alert]{background:#fff1e8;color:#90371a}
+[data-state=active] .notice-state{background:#e1efff;color:#194d85}
+.notice-counts{display:grid;grid-template-columns:1fr 1fr;background:#f3f7fa;padding:12px;border-radius:8px;color:#516578;font-size:13px}
+.notice-counts b{display:block;font-size:24px;line-height:1.3;color:#183954}
+.notice-card code{overflow-wrap:anywhere;white-space:normal;font-size:12px}
+.notice-card form{display:flex;align-items:center;gap:14px;margin:auto 0 0;padding-top:12px}
+.notice-card button{min-height:38px}
+@media(max-width:1000px){.notice-grid{grid-template-columns:1fr}}
 .district-credit{font-size:12px;color:#475d70;text-align:center;margin:24px 0 8px}
 .reach-tabs>a,.page-feedback .fb-tabs label{justify-content:center;text-align:center}
 .page-feedback .preview-address b{margin-right:8px}

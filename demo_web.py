@@ -28,6 +28,9 @@ from import_places import has_longgang_handoff, source_link
 from ui_assets import icon, shell, PUBLIC, ADMIN, ADMIN_HINTS
 from datetime import datetime, timedelta, timezone
 from demo_workflow import seed_demo
+from collect_public_notices import WEB_NOTICES, fetch_notice
+from collect_longcheng import PERMISSION, stage_community_notice
+from collection_jobs import utc_now
 from collection_jobs import (COMMUNITY_NOTICE_SOURCES, create_file_job, create_upload_job, ensure_tables,
                              review_candidate, run_due_jobs, run_job, enqueue_osm,
                              recover_osm, claim_osm, finish_osm, priority_due_regions, enqueue_priority_osm, schedule_due_osm)
@@ -50,7 +53,7 @@ NOTICES = {'submitted': '建议已提交。审核通过前，查询仍显示原�
            'pilot-only': '管理员登录在真实地点查询页，请运行「打开真实地点查询.cmd」。'}
 ADMIN_COOKIE = 'linjing_admin'
 PLACE_TYPES = {'all': '银行和 ATM', 'bank': '仅银行网点', 'atm': '仅 ATM'}
-FORM_PATHS = ('/correction', '/review', '/login', '/logout', '/import', '/verify', '/candidate', '/retry', '/collect-osm', '/facility-feedback', '/facility-review', '/collect-region', '/collect-priority')
+FORM_PATHS = ('/collect-notice', '/correction', '/review', '/login', '/logout', '/import', '/verify', '/candidate', '/retry', '/collect-osm', '/facility-feedback', '/facility-review', '/collect-region', '/collect-priority')
 MAX_IMPORT_BYTES = 65536
 
 
@@ -532,7 +535,7 @@ def jobs_panel(db, hidden, filters, overview=False):
             elif osm or job['source_type'] == 'local_json':
                 action = '<form action="/retry" method="post">' + hidden + '<input type="hidden" name="job_id" value="%s"><button class="light">重新采集</button></form>' % job['id']
             else:
-                action = '请重新上传'
+                action = '请从上方来源重新采集' if job['provider'] in WEB_NOTICES else '请重新上传'
         pending_count = pending_by_job.get(job['id'], 0)
         if pending_count:
             action = '<a href="/?view=candidates&amp;job_id=%s">审核本批 %s 条 →</a>' % (job['id'], pending_count)
@@ -1406,6 +1409,43 @@ def _metric(key, label, value, hint, symbol, tone=''):
             % ((' metric-' + tone) if tone else '', key, icon(symbol), icon('arrow'), escape(label), value, escape(hint)))
 
 
+def notice_cards(db, hidden):
+    cards = []
+    for provider, (url, _, title, scope) in WEB_NOTICES.items():
+        publisher = COMMUNITY_NOTICE_SOURCES[provider][1]
+        job = db.execute("SELECT * FROM collection_jobs WHERE provider=? ORDER BY id DESC LIMIT 1", (provider,)).fetchone()
+        pending = db.execute("SELECT COUNT(*) FROM collection_candidates c JOIN collection_jobs j ON j.id=c.job_id "
+                             "WHERE j.provider=? AND c.status='pending'", (provider,)).fetchone()[0]
+        running = job and job['status'] in ('pending','running')
+        state = '采集中' if running else ('未采集' if not job else '采集完成' if job['status']=='success' else '采集失败')
+        tone = 'active' if running else 'idle' if not job else job['status']
+        stamp = local_time(job['created_at']) if job else '暂无记录'
+        count = str(job['candidate_count']) if job and job['status']=='success' else '—'
+        detail = ''
+        if job and job['error']:
+            detail = '<p role="alert">' + escape(job['error']) + '</p>'
+        if job and job['response_sha256']:
+            detail += '<details><summary>响应摘要 · SHA-256</summary><code>%s</code></details>' % escape(job['response_sha256'])
+        action = '<input type="hidden" name="provider" value="%s"><button type="submit"%s>%s</button>' % (
+            provider, ' disabled' if running else '', '采集中…' if running else '发起采集')
+        batch = db.execute("SELECT MAX(c.job_id) FROM collection_candidates c JOIN collection_jobs j ON j.id=c.job_id "
+                           "WHERE j.provider=? AND c.status='pending'", (provider,)).fetchone()[0]
+        review = '<a href="/?view=candidates&amp;job_id=%d">审核候选 →</a>' % batch if batch else ''
+        cards.append(f'''<article class="notice-card" data-source="{provider}" data-state="{tone}">
+          <div class="row"><h3>{title}</h3><span class="notice-state">{state}</span></div>
+          <a href="{escape(url)}" target="_blank" rel="noreferrer">{publisher} ↗</a>
+          <p>{scope}</p><div class="notice-counts"><div><b>{count}</b>本批新增</div><div><b>{pending}</b>待审核</div></div>
+          <small>最近采集　{stamp}</small>{detail}
+          <form action="/collect-notice" method="post">{hidden}{action}{review}</form></article>''')
+    return ('<section class="official-sources"><div class="row"><h2>官方资料采集</h2>'
+            '<a href="/?view=jobs">刷新状态</a></div>'
+            '<p>只匹配校园 3 公里内已收录的同名小区。采集结果经审核后才会更新资料。</p>'
+            '<div class="notice-grid">' + ''.join(cards) + '</div>'
+            '<details><summary>使用依据与范围</summary><p>每个来源至少间隔 5 分钟。仅提取公开事实和出处，不转载全文。'
+            '招生地段按年度公示，绿色物业按授予时间记录。审核时请核对发布机构的使用条件。'
+            '<a href="' + PERMISSION + '" target="_blank" rel="noreferrer">著作权法第五条参考 ↗</a></p></details></section>')
+
+
 def jobs_page(db, hidden, filters, radius):
     auto = '已开启' if os.environ.get('LJ_OSM_AUTO') == '1' else '未开启'
     tools = ('<div class="jobs-tools-grid"><section class="jobs-tool"><div class="row"><h2>校园周边采集</h2><form action="/collect-osm" method="post">%s<button type="submit">采集学校周边 3 公里</button></form></div>'
@@ -1415,7 +1455,7 @@ def jobs_page(db, hidden, filters, radius):
              '<section class="import-card"><h2>从文件生成候选</h2><p>适合内部核对过的来源批次：上传带来源及使用依据的 JSON，或直接粘贴内容。提交后同样只进入候选审核。</p>%s</section></div>') % (hidden, 'on' if auto == '已开启' else '', auto, import_panel(hidden))
     if has_longgang_handoff(db):
         tools = ('<p class="page-lead">当前查询库收录龙岗区交接数据。在线采集任务仍使用校园周边 3 公里的既有审核流程。</p>' + tools)
-    return tools
+    return notice_cards(db, hidden) + tools
 
 
 def places_panel(db, hidden, filters, radius):
@@ -1604,7 +1644,8 @@ def pilot_page(db, token, radius, notice, is_admin, filters, map_config=None, st
     if view == 'dashboard':
         return render(dashboard(db, hidden, filters, inventory))
     if view == 'jobs':
-        return render(jobs_page(db, hidden, filters, radius) + jobs_panel(db, hidden, filters))
+        return render(jobs_page(db, hidden, filters, radius) + '<div id="notice-history">' +
+                      jobs_panel(db, hidden, filters) + '</div>')
     if view == 'candidates':
         return render(collection_panel(db, hidden, filters, radius))
     if view == 'places':
@@ -1673,6 +1714,7 @@ class LocalDemoServer(ThreadingHTTPServer):
         self.natural_slot = BoundedSemaphore(1)
         self.model_calls = deque()
         self.public_pages = {}
+        self.notice_work = {}
         self.relay = None
         self.hosted_key = None
         self.connections = BoundedSemaphore(24)
@@ -1712,7 +1754,38 @@ class LocalDemoServer(ThreadingHTTPServer):
         finally:
             self.app_lock.release()
 
+    def start_notice(self, provider):
+        if provider not in WEB_NOTICES:
+            raise ValueError('请选择已登记的公开来源。')
+        if provider in self.notice_work:
+            raise ValueError('该来源正在采集。')
+        last = self.db.execute("SELECT MAX(created_at) FROM collection_jobs WHERE provider=?", (provider,)).fetchone()[0]
+        if last and (datetime.now(timezone.utc) - datetime.fromisoformat(last)).total_seconds() < 300:
+            raise ValueError('同一来源采集间隔至少 5 分钟。')
+        now = utc_now()
+        with self.db:
+            job = self.db.execute("INSERT INTO collection_jobs(source_type,status,created_at,started_at,provider) "
+                                  "VALUES ('upload','pending',?,?,?)", (now,now,provider)).lastrowid
+        self.notice_work[provider] = (job, self.notice_pool.submit(fetch_notice, provider))
+
+    def finish_notices(self):
+        for provider, (job, future) in list(self.notice_work.items()):
+            if not future.done():
+                continue
+            del self.notice_work[provider]
+            try:
+                values, digest = future.result()
+                with self.db:
+                    self.db.execute('UPDATE collection_jobs SET response_sha256=? WHERE id=?', (digest, job))
+                stage_community_notice(self.db, provider, WEB_NOTICES[provider][0], values, job)
+            except Exception as exc:
+                reason = str(exc)[:180] if isinstance(exc, ValueError) else '下载或解析失败，请核对来源与网络（%s）' % type(exc).__name__
+                with self.db:
+                    self.db.execute("UPDATE collection_jobs SET status='failed',finished_at=?,error=? WHERE id=?",
+                                    (utc_now(), reason, job))
+
     def run_collection_jobs(self):
+        self.finish_notices()
         run_due_jobs(self.db)
         # The worker only fetches; database changes use the same lock as requests.
         if self.osm_future is not None:
@@ -1938,7 +2011,7 @@ class DemoHandler(BaseHTTPRequestHandler):
             if len(origins) != 1 or origins[0].lower() not in self.allowed_origins():
                 self.send_error(403)
                 return
-        admin_only = self.path in ('/import', '/verify', '/candidate', '/retry', '/collect-osm',
+        admin_only = self.path in ('/collect-notice', '/import', '/verify', '/candidate', '/retry', '/collect-osm',
                                    '/facility-review', '/collect-region', '/collect-priority')
         if admin_only or bridge or manage:
             with self.server.app_lock:
@@ -2075,12 +2148,17 @@ class DemoHandler(BaseHTTPRequestHandler):
             radius = parse_radius(fields.get('radius', [''])[0])
             if self.server.pilot:
                 filters = pilot_filters(fields)
-                routes = {'/login':'signin','/review':'reviews','/logout':'signin','/candidate':'candidates',
+                routes = {'/collect-notice':'jobs','/login':'signin','/review':'reviews','/logout':'signin','/candidate':'candidates',
                           '/verify':'places','/facility-feedback':'feedback','/facility-review':'inbox',
                           '/collect-priority':'queue','/import':'jobs','/collect-osm':'jobs','/retry':'jobs'}
                 filters['view'] = routes.get(self.path,filters['view'])
                 if filters['view'] == 'feedback' and self.path in ('/facility-feedback','/correction'):
                     filters['feedback_tab'] = 'address' if self.path == '/correction' else fields.get('feedback_kind',[''])[0]
+            if self.path == '/collect-notice':
+                provider = fields.get('provider', [''])[0]
+                self.server.start_notice(provider)
+                self.send_page(radius, notice='已启动采集，完成后请查看候选。', filters=filters)
+                return
             if self.path == '/verify':
                 raw_id = fields.get('place_id', [''])[0]
                 if not raw_id.isascii() or not raw_id.isdigit() or len(raw_id) > 18:
@@ -2290,6 +2368,11 @@ def start_server(pilot_db=None, open_browser=False, port=0, collection_file=None
         server.db = db
         server.osm_auto = os.environ.get('LJ_OSM_AUTO', '0') == '1'
         server.next_osm_check = time.monotonic() + 60
+        if server.pilot:
+            with db:
+                db.executemany("UPDATE collection_jobs SET status='failed',finished_at=?,error='服务重启，请重新采集' "
+                               "WHERE provider=? AND status IN ('pending','running')", [(utc_now(), key) for key in WEB_NOTICES])
+        server.notice_pool = ThreadPoolExecutor(max_workers=1)
         server.osm_pool = ThreadPoolExecutor(max_workers=1)
         server.osm_future = None
         server.osm_job = None
@@ -2313,6 +2396,7 @@ def start_server(pilot_db=None, open_browser=False, port=0, collection_file=None
         except KeyboardInterrupt:
             pass
         finally:
+            server.notice_pool.shutdown(wait=True)
             server.osm_pool.shutdown(wait=True)
 
 

@@ -1,0 +1,80 @@
+from pathlib import Path
+import sqlite3,os,re,secrets,time,subprocess,sys,json
+from http.cookiejar import CookieJar
+from urllib.request import build_opener,HTTPCookieProcessor
+from urllib.parse import urlencode
+from urllib.error import HTTPError
+from contextlib import closing
+from backup_linjing import backup_database
+from collection_jobs import COMMUNITY_NOTICE_SOURCES
+from collect_longcheng import stage_community_notice
+
+def main():
+    path=Path(sys.argv[1]).resolve()
+    assert not path.exists()
+    report=backup_database(Path('data/preview-longgang.sqlite'),path)
+    assert report['inventory']=={'community':753,'bank':59,'atm':11}
+    password=secrets.token_urlsafe(24)
+    env={k:v for k,v in os.environ.items() if not k.startswith('LJ_')}
+    env.update(LJ_ADMIN_CODE=password,PYTHONIOENCODING='utf8',PORT='0')
+    with subprocess.Popen([sys.executable,'-B','run_pilot.py','--db',str(path)],env=env,stdout=subprocess.PIPE,encoding='utf8') as app:
+        try:
+            assert '龙岗区' in app.stdout.readline()
+            url=re.search('http://127.0.0.1:[0-9]+',app.stdout.readline())[0]
+            client=build_opener(HTTPCookieProcessor(CookieJar()))
+            def page(route,**fields):
+                with client.open(url+route,urlencode(fields).encode() if fields else None,timeout=12) as r:
+                    return r.read().decode()
+            def denied(status,route,**fields):
+                try:page(route,**fields)
+                except HTTPError as e:
+                    assert e.code==status, e.code
+                    return
+                raise AssertionError(route)
+            token=re.search('name="token" value="([^"]+)"',page('/?view=signin'))[1]
+            form=dict(token=token,view='jobs',radius=3000)
+            route='/collect-notice'
+            denied(403,route,**form,provider='longcheng')
+            page('/login',**form,code=password)
+            assert page('/?view=jobs').count('class="notice-card"')==3
+            denied(403,route,token='wrong',provider='longcheng')
+            denied(400,route,**form,provider='unknown')
+            with closing(sqlite3.connect(path.as_uri()+'?mode=ro',uri=True)) as db:
+                db.row_factory=sqlite3.Row
+                used=set()
+                for provider,(field,publisher) in COMMUNITY_NOTICE_SOURCES.items():
+                    page(route,**form,provider=provider)
+                    denied(400,route,**form,provider=provider)
+                    for _ in range(110):
+                        job=db.execute("select * from collection_jobs where provider=? order by id desc",(provider,)).fetchone()
+                        if job and job['status'] in ('success','failed'):break
+                        time.sleep(.5)
+                    print(provider,job['status'],job['candidate_count'],job['error'],job['response_sha256'],flush=True)
+                    if not job['candidate_count']:continue
+                    batch=page('/?view=candidates&job_id='+str(job['id']))
+                    assert publisher in batch
+                    candidates=db.execute("select * from collection_candidates where job_id=?",(job['id'],)).fetchall()
+                    with closing(sqlite3.connect(':memory:')) as replay:
+                        db.backup(replay)
+                        replay.row_factory=sqlite3.Row
+                        values={row['source_id']:json.loads(row['dataset_json'])['places'][0][field] for row in candidates}
+                        assert stage_community_notice(replay,provider,candidates[0]['source_url'],values)==0
+                    c=next((row for row in candidates if row['source_id'] not in used),candidates[0])
+                    item=json.loads(c['dataset_json'])['places'][0]
+                    used.add(c['source_id'])
+                    approval=dict(token=token,view='candidates',candidate_id=c['id'],decision='accept')
+                    denied(400,'/candidate',**approval)
+                    page('/candidate',**approval,permission_confirmed='yes')
+                    after=db.execute("select * from places where id=?",(item['target_place_id'],)).fetchone()
+                    assert after[field]==item[field] and after['version']==item['target_version']+1
+                    assert db.execute('select 1 from place_changes where place_id=? and source_url=?',(after['id'],c['source_url'])).fetchone()
+                    assert after[field] in page('/?'+urlencode(dict(view='homes',q=after['name'])))
+                    print('approved',after['name'],after['version'],after[field],flush=True)
+                assert db.execute('select count(*) from places').fetchone()[0]==823
+                assert not db.execute('pragma foreign_key_check').fetchall()
+                assert len(used)==3
+        finally:
+            app.terminate()
+            app.wait()
+
+if __name__=='__main__':main()
