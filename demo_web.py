@@ -400,8 +400,10 @@ def community_links(db, place):
 
 def import_panel(hidden):
     return f"""
-<section class="surface" id="import-panel"><h2>手动采集候选</h2>
-<p>选择有来源及使用依据的 JSON 文件。提交后只进入候选区，管理员核对许可、位置和类别后才能入库；高德临时搜索结果不要粘贴在这里。</p>
+<details class="jobs-tool jobs-advanced" id="import-panel">
+<summary>其他合规来源 JSON 导入（高级）</summary>
+<p>用于一般地点数据。请选择或粘贴带来源和使用依据的 JSON。三路官方采集包请使用上方的官方资料离线包导入。</p>
+<p>提交后仅生成待审核候选，管理员核对许可、位置和类别后才能入库。请勿粘贴高德临时搜索结果。</p>
 <form method="post" action="/import">{hidden}
 <label>选择 JSON 文件 <input type="file" id="import-file" accept=".json,application/json"></label>
 <label for="import-data">文件内容（也可以直接粘贴）</label>
@@ -427,7 +429,7 @@ document.getElementById("import-file").addEventListener("change", async (event) 
     feedback.textContent = "无法读取文件，请重选或粘贴内容。";
   }}
 }});
-</script></section>"""
+</script></details>"""
 
 
 def collection_panel(db, hidden, filters, radius=3000):
@@ -1421,9 +1423,9 @@ def _metric(key, label, value, hint, symbol, tone=''):
 
 
 def offline_form(hidden):
-    return f"""<details style="margin:14px 0;padding:14px 18px;background:#f0f6fa;border-radius:10px">
-    <summary style="font-weight:600;font-size:15px;cursor:pointer">离线导入采集包</summary>
-    <p>在线采集失败时，选择一份已登记的 JSON 文件。校验后只生成待审核候选，不会直接修改小区资料。</p>
+    return f"""<details class="jobs-offline">
+    <summary>官方资料离线包导入</summary>
+    <p>仅在以上三路官方资料在线下载失败时使用。只接受已登记摘要的 JSON 采集包，校验后仅生成待审核候选。</p>
     <form action="/notice-package" method="post" style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">{hidden}
     <input aria-label="采集包" type="file" accept=".json" required style="flex:1 1 260px;min-width:0;max-width:100%">
     <input type="hidden" name="package"><button disabled>校验并生成候选</button>
@@ -1493,7 +1495,7 @@ def notice_cards(db, hidden):
           <form action="/collect-notice" method="post" style="margin-top:auto">{hidden}{action}{review}</form></article>''')
     return ('<section class="official-sources"><div class="row"><h2>官方资料采集</h2>'
             '<a href="/?view=jobs">刷新状态</a></div>'
-            '<p>在线采集或导入离线包，审核通过后才更新资料。仅匹配校园 3 公里内已收录的小区。时间均为北京时间。</p>'
+            '<p>仅匹配校园 3 公里内已收录的小区。以下时间均为北京时间。</p>'
             '<div class="notice-grid">' + ''.join(cards) + '</div>' + offline_form(hidden) +
             '<details><summary>使用依据与范围</summary><p>每个来源至少间隔 5 分钟。仅提取公开事实和出处，不转载全文。'
             '招生地段按年度公示，绿色物业按授予时间记录。审核时请核对发布机构的使用条件。'
@@ -1502,14 +1504,15 @@ def notice_cards(db, hidden):
 
 def jobs_page(db, hidden, filters, radius):
     auto = '已开启' if os.environ.get('LJ_OSM_AUTO') == '1' else '未开启'
-    tools = ('<div class="jobs-tools-grid"><section class="jobs-tool"><div class="row"><h2>校园周边采集</h2><form action="/collect-osm" method="post">%s<button type="submit">采集学校周边 3 公里</button></form></div>'
-             '<p>从这里发起一次新的采集任务。自动采集按部署配置运行，新地点只进入候选区，必须经人工审核才会更新地图。</p>'
+    scope = '当前查询库为龙岗全量交接数据。' if has_longgang_handoff(db) else ''
+    intro = ('<div class="jobs-intro"><p>' + scope + '在线采集限校园周边 3 公里，所有采集结果先进入待审核。</p>'
+             '<p><strong>官方主流程</strong>　所属社区、招生地段、绿色物业　<span>下载失败用官方离线包，其他来源 JSON 用底部高级导入。</span></p></div>')
+    campus = ('<section class="jobs-tool jobs-campus"><div class="row"><h2>校园周边 OSM 采集</h2><form action="/collect-osm" method="post">%s<button type="submit">采集学校周边 3 公里</button></form></div>'
+             '<p>从 OpenStreetMap 采集校园周边地点。自动采集按部署配置运行。</p>'
              '<div class="job-meta"><span class="%s">自动采集：%s</span><span>全局间隔至少 5 分钟</span><span>新地点需人工审核</span></div>'
              '<details><summary>数据来源与运行规则</summary><p>来源为 <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap / ODbL</a>。采集由部署配置选择 Overpass 服务。定时任务超时后，下一个采集时段优先补采一次；平台休眠期间可能暂停。高德实时结果只临时展示，不入库。</p></details></section>'
-             '<section class="import-card"><h2>从文件生成候选</h2><p>适合内部核对过的来源批次：上传带来源及使用依据的 JSON，或直接粘贴内容。提交后同样只进入候选审核。</p>%s</section></div>') % (hidden, 'on' if auto == '已开启' else '', auto, import_panel(hidden))
-    if has_longgang_handoff(db):
-        tools = ('<p class="page-lead">当前查询库收录龙岗区交接数据。在线采集任务仍使用校园周边 3 公里的既有审核流程。</p>' + tools)
-    return notice_cards(db, hidden) + tools
+             ) % (hidden, 'on' if auto == '已开启' else '', auto)
+    return intro + notice_cards(db, hidden) + campus + import_panel(hidden)
 
 
 def places_panel(db, hidden, filters, radius):

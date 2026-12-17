@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 from check_notice_overlap import snapshot
 from collection_jobs import review_candidate
-from demo_web import LocalDemoServer, notice_cards, local_time
+from demo_web import LocalDemoServer, jobs_page, local_time
 
 
 def check(db):
@@ -20,7 +20,19 @@ def check(db):
     for cid, name, provider in rows:
         if (provider, name) not in hold:
             review_candidate(db, cid, True)
-    page = notice_cards(db, '')
+    hidden = '<input type="hidden" name="token" value="test-only">'
+    page = jobs_page(db, hidden, {}, 3000)
+    headings = ['龙岗全量交接数据', '官方资料采集', '官方资料离线包导入', '使用依据与范围',
+                '校园周边 OSM 采集', '其他合规来源 JSON 导入（高级）']
+    positions = [page.index(label) for label in headings]
+    assert positions == sorted(positions)
+    assert '手动采集候选' not in page and '从文件生成候选' not in page
+    for label, route in [(headings[2], '/notice-package'), (headings[-1], '/import')]:
+        before, after = page.split('<summary>' + label + '</summary>')
+        assert 'open' not in before.rsplit('<details', 1)[1]
+        block = after.split('</details>', 1)[0]
+        assert f'action="{route}"' in block and 'method="post"' in block and hidden in block
+    assert page.count('action="/collect-notice"') == 3 and page.count('action="/collect-osm"') == 1
     for provider, counts in [('longcheng', (12,12,0,0)), ('longgang_education', (5,3,2,0)),
                              ('shenzhen_green_property', (6,4,2,0))]:
         card = page.split('data-source="' + provider + '"')[1].split('</article>')[0]

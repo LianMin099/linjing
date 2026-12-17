@@ -1332,4 +1332,37 @@ main{padding:16px 12px 30px}
   .v-explore .finder .filters :is(select,.map-picker-trigger){min-height:38px}
 }
 
+
+/* Keep all collection entry points in one stack above the existing task log. */
+.v-jobs main > :is(.jobs-intro,.official-sources,.jobs-tool,#notice-history){min-width:0;width:100%;margin:0}
+.v-jobs .jobs-intro p{margin:0;line-height:1.6}
+.v-jobs .jobs-intro strong{color:#174c70}
+.v-jobs .jobs-intro p+p{color:var(--muted);font-size:13px;margin-top:4px}
+.v-jobs .official-sources{background:white;border:1px solid var(--line);border-radius:12px;padding:18px}
+.v-jobs :is(.official-sources,.jobs-campus) .row{justify-content:space-between;flex-wrap:wrap;gap:10px}
+.v-jobs :is(.official-sources,.jobs-campus) h2{margin:0;font-size:19px}
+.v-jobs .notice-grid{grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
+.v-jobs .notice-card{min-width:0;background:#fbfcfd}
+.v-jobs .notice-card form{flex-wrap:wrap}
+.v-jobs :is(.official-sources,.jobs-tool) summary{cursor:pointer;line-height:1.5;padding:10px 0;color:#225277}
+.v-jobs .notice-card summary{padding:4px 0}
+.v-jobs .jobs-offline{background:#ecf4f9;padding:2px 14px;border-radius:8px;margin-bottom:4px}
+.v-jobs :is(.jobs-offline,.jobs-advanced)>summary{font-size:15px;font-weight:700}
+.v-jobs .jobs-offline[open]{padding-bottom:14px}
+.v-jobs .jobs-campus .job-meta{justify-content:flex-start;gap:8px 18px}
+.v-jobs .jobs-campus .row form{margin:0}
+.v-jobs .jobs-advanced{padding:6px 18px}
+.v-jobs .jobs-advanced[open]{padding-bottom:18px}
+.v-jobs :is(.jobs-tool,.official-sources) p{font-size:14px;color:var(--muted);line-height:1.6;margin:6px 0 10px}
+.v-jobs .jobs-advanced form{display:grid;gap:10px;justify-items:start}
+.v-jobs .jobs-advanced :is(label,input,textarea),.v-jobs .jobs-offline [role=status]{min-width:0;max-width:100%;overflow-wrap:anywhere}
+.v-jobs .jobs-advanced textarea{width:100%}
+.v-jobs .jobs-advanced #import-feedback:empty{display:none}
+@media(max-width:1000px){
+  .v-jobs .jobs-intro span{display:block;margin-top:3px}
+  .v-jobs .notice-grid{grid-template-columns:1fr}
+  .v-jobs .official-sources,.v-jobs .jobs-campus{padding:12px}
+  .v-jobs .jobs-advanced{padding-inline:12px}
+  .v-jobs .jobs-advanced input[type=file]{display:block;width:100%}
+}
 """
