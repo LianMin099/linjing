@@ -286,6 +286,33 @@ def run_due_jobs(db):
         run_job(db, job['id'])
 
 
+def _notice_version(db, item, field):
+    """Under the candidate write lock, only cross changes to other notice fields."""
+    place = db.execute("""SELECT name,address,longitude,latitude,version FROM places
+                          WHERE id=? AND kind='community'""", (item['target_place_id'],)).fetchone()
+    conflict = '小区资料已变化，请重新采集后审核。'
+    if not place or any(place[k] != item[k] for k in ('name', 'address', 'longitude', 'latitude')):
+        raise ValueError(conflict)
+    expected, current = item['target_version'], place['version']
+    if expected == current:
+        return current
+    allowed = {key for key, _ in COMMUNITY_NOTICE_SOURCES.values()} - {field}
+    if expected > current or not db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='place_changes'").fetchone():
+        raise ValueError(conflict)
+    history = db.execute("""SELECT old_version,new_version,changed_fields,source_id
+                            FROM place_changes WHERE place_id=? AND new_version>?
+                            ORDER BY id""", (item['target_place_id'], expected))
+    for old, new, changed, source_id in history:
+        if (old != expected or new != old + 1 or changed not in allowed
+                or source_id != item['name']):
+            raise ValueError(conflict)
+        expected = new
+    if expected != current:
+        raise ValueError(conflict)
+    return current
+
+
 def review_candidate(db, candidate_id, accept):
     candidate = db.execute('''SELECT c.*, j.provider FROM collection_candidates c
         JOIN collection_jobs j ON j.id=c.job_id WHERE c.id=?''', (candidate_id,)).fetchone()
@@ -301,16 +328,17 @@ def review_candidate(db, candidate_id, accept):
                 (utc_now(), candidate_id, candidate['dataset_json']))
             if updated.rowcount != 1:
                 raise ValueError('候选已审核或内容有变化，请刷新后重试。')
+            version = _notice_version(db, item, field)
             updated = db.execute('''UPDATE places SET {}=?,
                 version=version+1,updated_at=CURRENT_TIMESTAMP
                 WHERE id=? AND name=? AND version=? AND kind='community' '''.format(field),
-                (item[field], item['target_place_id'], item['name'], item['target_version']))
+                (item[field], item['target_place_id'], item['name'], version))
             if updated.rowcount != 1:
                 raise ValueError('小区资料已变化，请重新采集后审核。')
             db.execute('''INSERT INTO place_changes
                 (place_id,old_version,new_version,source_url,source_id,changed_fields)
-                VALUES (?,?,?,?,?,?)''', (item['target_place_id'], item['target_version'],
-                item['target_version'] + 1, candidate['source_url'], item['source_id'], field))
+                VALUES (?,?,?,?,?,?)''', (item['target_place_id'], version,
+                version + 1, candidate['source_url'], item['source_id'], field))
         return
     if accept:
         metadata, rows = validate_dataset(dataset)

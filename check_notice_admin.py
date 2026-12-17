@@ -43,6 +43,9 @@ def main():
             with closing(sqlite3.connect(path.as_uri()+'?mode=ro',uri=True)) as db:
                 db.row_factory=sqlite3.Row
                 used=set()
+                full_review = offline and '--all' in sys.argv[3:]
+                if full_review:
+                    assert db.execute('select count(*) from collection_candidates').fetchone()[0] == 0
                 for provider,(field,publisher) in COMMUNITY_NOTICE_SOURCES.items():
                     if offline:
                         raw=(offline/(provider+'.json')).read_text(encoding='utf8')
@@ -71,6 +74,8 @@ def main():
                         replay.row_factory=sqlite3.Row
                         values={row['source_id']:json.loads(row['dataset_json'])['places'][0][field] for row in candidates}
                         assert stage_community_notice(replay,provider,candidates[0]['source_url'],values)==0
+                    if full_review:
+                        continue
                     c=next((row for row in candidates if row['source_id'] not in used),candidates[0])
                     item=json.loads(c['dataset_json'])['places'][0]
                     if offline:
@@ -86,7 +91,30 @@ def main():
                     print('approved',after['name'],after['version'],after[field],flush=True)
                 assert db.execute('select count(*) from places').fetchone()[0]==823
                 assert not db.execute('pragma foreign_key_check').fetchall()
-                assert len(used)==3
+                if full_review:
+                    rows=db.execute("""SELECT c.*,j.provider FROM collection_candidates c
+                        JOIN collection_jobs j ON c.job_id=j.id ORDER BY CASE j.provider
+                        WHEN 'shenzhen_green_property' THEN 1 WHEN 'longcheng' THEN 2 ELSE 3 END,c.id""").fetchall()
+                    assert len(rows)==23
+                    expected={}
+                    for c in rows:
+                        item=json.loads(c['dataset_json'])['places'][0]
+                        field=COMMUNITY_NOTICE_SOURCES[c['provider']][0]
+                        approval=dict(token=token,view='candidates',candidate_id=c['id'],decision='accept')
+                        denied(400,'/candidate',**approval)
+                        page('/candidate',**approval,permission_confirmed='yes')
+                        denied(400,'/candidate',**approval,permission_confirmed='yes')
+                        expected.setdefault(item['target_place_id'],{})[field]=item[field]
+                    assert len(expected)==20
+                    for pid,values in expected.items():
+                        row=db.execute('select * from places where id=?',(pid,)).fetchone()
+                        assert all(row[k]==v for k,v in values.items())
+                    assert db.execute("select count(*) from collection_candidates where status='accepted'").fetchone()[0]==23
+                    assert db.execute('select count(*) from places').fetchone()[0]==823
+                    assert not db.execute('pragma foreign_key_check').fetchall()
+                    print('PASS HTTP 23 approvals, 20 communities, consent and duplicate guards')
+                else:
+                    assert len(used)==3
         finally:
             app.terminate()
             app.wait()
