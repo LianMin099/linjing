@@ -1,10 +1,30 @@
 """邻境的数据存储与纠错逻辑，使用 Python 自带的 SQLite。"""
 import math
+import re
 import sqlite3
+import unicodedata
+from difflib import SequenceMatcher
 
 
-def connect(path):
-    db = sqlite3.connect(path)
+BANK_FIELDS = {'opening_hours': '营业时间', 'service_type': '服务类型', 'phone': '联系电话'}
+COMMUNITY_FIELDS = {'built_year': '建成年代', 'avg_price': '均价（注明日期和单位）',
+                    'property_fee': '物业费（注明单位）', 'amenity': '周边配套',
+                    'administrative_community': '所属社区',
+                    'primary_school_notice': '公办小学招生地段参考',
+                    'green_property_rating': '绿色物业评价授予记录'}
+PLACE_DETAILS = {**BANK_FIELDS, **COMMUNITY_FIELDS}
+
+
+def ensure_place_details(db):
+    present = {row[1] for row in db.execute('PRAGMA table_info(places)')}
+    with db:
+        for column in PLACE_DETAILS:
+            if column not in present:
+                db.execute('ALTER TABLE places ADD COLUMN ' + column + ' TEXT')
+
+
+def connect(path, *, check_same_thread=True):
+    db = sqlite3.connect(path, check_same_thread=check_same_thread)
     db.row_factory = sqlite3.Row
     db.execute('PRAGMA foreign_keys = ON')
     db.executescript('''
@@ -46,6 +66,8 @@ def connect(path):
             last_searched_at TEXT
         );
     ''')
+    ensure_place_details(db)
+    ensure_feedback_table(db)
     return db
 
 
@@ -80,6 +102,52 @@ def ensure_query_interest_table(db):
     db.commit()
 
 
+
+def ensure_feedback_table(db):
+    db.execute("""CREATE TABLE IF NOT EXISTS facility_feedback (
+        id INTEGER PRIMARY KEY,
+        community_id INTEGER NOT NULL REFERENCES places(id),
+        place_id INTEGER REFERENCES places(id),
+        kind TEXT NOT NULL CHECK(kind IN ('missing', 'closure')),
+        description TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','resolved','rejected')),
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        reviewed_at TEXT,
+        resolution TEXT
+    )""")
+    db.commit()
+
+
+def submit_facility_feedback(db, community_id, kind, description, place_id=None):
+    description = ' '.join(description.split())
+    if kind not in ('missing', 'closure') or not 3 <= len(description) <= 200:
+        raise ValueError('请填写 3–200 字的具体地点和反馈依据。')
+    if not db.execute("SELECT 1 FROM places WHERE id=? AND kind='community'", (community_id,)).fetchone():
+        raise ValueError('请选择有效小区。')
+    if kind == 'closure':
+        if not db.execute("SELECT 1 FROM places WHERE id=? AND kind IN ('bank','atm')", (place_id,)).fetchone():
+            raise ValueError('请选择有效网点。')
+    else:
+        place_id = None
+    with db:
+        if db.execute("""SELECT 1 FROM facility_feedback WHERE community_id=? AND kind=? AND place_id IS ?
+                         AND description=? AND status='pending'""", (community_id, kind, place_id, description)).fetchone():
+            raise ValueError('相同反馈正在等待管理员处理。')
+        return db.execute("INSERT INTO facility_feedback(community_id,place_id,kind,description) VALUES (?,?,?,?)",
+                          (community_id, place_id, kind, description)).lastrowid
+
+
+def resolve_facility_feedback(db, feedback_id, decision, resolution):
+    resolution = ' '.join(resolution.split())
+    if decision not in ('resolved', 'rejected') or not 3 <= len(resolution) <= 200:
+        raise ValueError('请填写处理结论（3–200 字）。')
+    with db:
+        changed = db.execute("""UPDATE facility_feedback SET status=?,resolution=?,reviewed_at=CURRENT_TIMESTAMP
+                                WHERE id=? AND status='pending'""", (decision, resolution, feedback_id)).rowcount
+        if changed != 1:
+            raise ValueError('反馈不存在或已处理。')
+
+
 def record_query_interest(db, community_id):
     """只累计主动查询的地点编号，不保存访问者身份。"""
     if db.execute("SELECT 1 FROM places WHERE id = ? AND kind = 'community'", (community_id,)).fetchone() is None:
@@ -92,19 +160,22 @@ def record_query_interest(db, community_id):
     return True
 
 
-def priority_queue(db):
+def priority_queue(db, allowed=None):
     """按搜索需求和仍未核验的周边设施，列出人工更新顺序。"""
     checks = latest_verifications(db)
     rows = []
     for community in db.execute("SELECT id, name FROM places WHERE kind = 'community'"):
+        if allowed is not None and community['id'] not in allowed:
+            continue
         interest = db.execute('SELECT search_count FROM query_interests WHERE community_id = ?',
                               (community['id'],)).fetchone()
         searches = interest['search_count'] if interest else 0
         nearby = nearby_banks(db, community['id'], 3000)
         unverified = sum(place['id'] not in checks or checks[place['id']]['result'] != 'source_checked'
                          for place in nearby)
-        rows.append({'name': community['name'], 'searches': searches,
-                     'unverified': unverified, 'score': searches * 2 + unverified})
+        feedback = db.execute("SELECT COUNT(*) FROM facility_feedback WHERE community_id=? AND status='pending'", (community['id'],)).fetchone()[0]
+        rows.append({'id': community['id'], 'name': community['name'], 'searches': searches,
+                     'feedback': feedback, 'unverified': unverified, 'score': searches * 2 + unverified + feedback * 5})
     return sorted(rows, key=lambda row: (-row['score'], row['name']))
 
 
@@ -156,6 +227,38 @@ def nearby_banks(db, community_id, radius_m):
     return sorted(matches, key=lambda place: (place['distance_m'], place['id']))
 
 
+def address_key(value):
+    """Normalize typography and the common Shenzhen administrative prefix."""
+    text = ''.join(unicodedata.normalize('NFKC', value or '').casefold().split())
+    if text in ('', '未知', '未知(待核对)', '待核对'):
+        return ''
+    return re.sub(r'^(?:广东省)?(?:深圳市)?(?:龙岗区)?', '', text)
+
+
+def possible_place_matches(candidate, records, current_id=None):
+    """Find nearby, same-category records for human review."""
+    def name_key(value):
+        return ''.join(ch for ch in unicodedata.normalize('NFKC', value).casefold() if ch.isalnum())
+
+    name = name_key(candidate['name'])
+    if not name:
+        return []
+    address = address_key(candidate['address'])
+    point = (candidate['longitude'], candidate['latitude'])
+    matches = []
+    for place in records:
+        if place['id'] == current_id or place['kind'] != candidate['kind']:
+            continue
+        meters = distance_m(point, (place['longitude'], place['latitude']))
+        if meters > 150:
+            continue
+        similarity = SequenceMatcher(None, name, name_key(place['name']), autojunk=False).ratio()
+        same_address = bool(address and address == address_key(place['address']))
+        if similarity >= .78 or (same_address and similarity >= .55):
+            matches.append((place, round(meters), similarity, same_address))
+    return sorted(matches, key=lambda match: (-match[3], -match[2], match[1], match[0]['id']))[:3]
+
+
 def nearby_communities(db, bank_id, radius_m):
     """按同一 WGS84 坐标系求银行或 ATM 周边的小区。"""
     if not math.isfinite(radius_m) or radius_m <= 0:
@@ -170,7 +273,7 @@ def nearby_communities(db, bank_id, radius_m):
     for place in db.execute("SELECT * FROM places WHERE kind = 'community'"):
         distance = distance_m(center, (place['longitude'], place['latitude']))
         if distance <= radius_m:
-            matches.append(dict(place, distance_m=round(distance, 1)))
+            matches.append(dict(place, distance_m=distance))
     return sorted(matches, key=lambda place: (place['distance_m'], place['id']))
 
 
@@ -178,15 +281,24 @@ def submit_address_correction(db, place_id, new_address, reason):
     address, reason = new_address.strip(), reason.strip()
     if not address or not reason:
         raise ValueError('请填写新地址和纠错依据')
+    normalized = address_key(address)
+    if not normalized:
+        raise ValueError('请填写可核对的地址。')
     with db:
+        if not db.in_transaction:
+            db.execute('BEGIN IMMEDIATE')
+        place = db.execute('SELECT address FROM places WHERE id=?', (place_id,)).fetchone()
+        if not place:
+            raise ValueError('地点不存在，未提交纠错。')
+        if normalized == address_key(place['address']):
+            raise ValueError('建议地址和当前地址相同，未生成待审核记录。请填写有改动的地址。')
+        pending = db.execute("SELECT proposed_address FROM corrections WHERE place_id=? AND status='pending'", (place_id,))
+        if any(address_key(row['proposed_address']) == normalized for row in pending):
+            raise ValueError('相同地址已有待审核建议，请等待处理。')
         result = db.execute('''
             INSERT INTO corrections (place_id, base_version, old_address, proposed_address, reason)
-            SELECT id, version, address, ?, ? FROM places WHERE id = ? AND address <> ?
-        ''', (address, reason, place_id, address))
-        if result.rowcount != 1:
-            if db.execute('SELECT 1 FROM places WHERE id = ?', (place_id,)).fetchone() is None:
-                raise ValueError('地点不存在，未提交纠错。')
-            raise ValueError('建议地址和当前地址相同，未生成待审核记录。请填写有改动的地址。')
+            SELECT id, version, address, ?, ? FROM places WHERE id = ?
+        ''', (address, reason, place_id))
         return result.lastrowid
 
 
@@ -208,3 +320,14 @@ def review_correction(db, correction_id, approve):
             ''', (correction['proposed_address'], correction['place_id'], correction['base_version']))
             if updated.rowcount != 1:
                 raise ValueError('地点已更新，请核对最新信息后重新提交')
+            db.execute('''CREATE TABLE IF NOT EXISTS place_changes (
+                id INTEGER PRIMARY KEY, place_id INTEGER NOT NULL REFERENCES places(id),
+                old_version INTEGER NOT NULL, new_version INTEGER NOT NULL,
+                source_url TEXT NOT NULL, source_id TEXT NOT NULL, changed_fields TEXT NOT NULL,
+                collected_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            )''')
+            db.execute('''INSERT INTO place_changes
+                (place_id,old_version,new_version,source_url,source_id,changed_fields)
+                VALUES (?,?,?,'/?view=history&history_kind=corrections',?,'address')''',
+                (correction['place_id'], correction['base_version'], correction['base_version'] + 1,
+                 'correction:{}'.format(correction_id)))

@@ -1,0 +1,2 @@
+# No third-party Python packages required to run Linjing.
+# reportlab is only for separate document/PDF generation scripts.

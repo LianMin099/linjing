@@ -13,8 +13,9 @@ from urllib.request import HTTPCookieProcessor, Request, build_opener
 
 
 FILES = ('run_pilot.py', 'demo_web.py', 'demo_workflow.py', 'import_places.py',
-         'linjing_db.py', 'live_map.py', 'map_config.py', 'ui_assets.py', 'collection_jobs.py',
-         'samples/pilot_osm.json')
+         'linjing_db.py', 'live_map.py', 'map_config.py', 'ui_assets.py', 'collection_jobs.py', 'collect_osm.py',
+         'natural_home_search.py', 'collect_longcheng.py', 'collect_public_notices.py',
+         'samples/pilot_osm.json', 'samples/finals_reviewed_osm.json', 'samples/finals_review_evidence.json')
 
 
 def start(folder):
@@ -90,20 +91,25 @@ def main():
             db.close()
             post(opener, url, '/login', {'token': token, 'radius': 3000,
                  'community': '', 'kind': 'all', 'code': code})
-            with opener.open(url + '/', timeout=5) as response:
+            with opener.open(url + '/?view=queue', timeout=5) as response:
                 assert '优先核验队列' in response.read().decode('utf-8')
             reviewed = post(opener, url, '/review', {'token': token, 'radius': 3000,
                  'community': '', 'kind': 'all', 'id': correction_id, 'decision': 'approve'})
             assert proposed in reviewed and '已通过' in reviewed
+            # A prior approved source update to a bundled place must survive restart too.
+            with sqlite3.connect(str(folder / 'data/check.sqlite')) as conn:
+                conn.execute("UPDATE places SET name=?, version=version+1 WHERE id=?",
+                             ('来源更新测试网点', bank_id))
+            conn.close()
             process.terminate()
             process.wait(timeout=5)
             process = None
             process, url, code, first_line = start(folder)
             assert first_line == 'Samples: 0 added, 9 already present.', first_line
             db = sqlite3.connect(str(folder / 'data/check.sqlite'))
-            assert db.execute('SELECT address, version FROM places WHERE id = ?', (bank_id,)).fetchone() == (proposed, 2)
+            assert db.execute('SELECT address, version, name FROM places WHERE id = ?', (bank_id,)).fetchone() == (proposed, 3, '来源更新测试网点')
             db.close()
-            print('通过：独立目录启动、9 条导入、查询、待审核不改址、管理员审核、重启保留修订。')
+            print('通过：独立目录启动、9 条导入、查询、待审核不改址、管理员审核、重启保留人工及来源修订。')
             print('所有测试数据位于自动清理的临时目录；未使用本机试玩数据库或地图密钥。')
         finally:
             if process is not None:

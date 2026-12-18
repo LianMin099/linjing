@@ -94,9 +94,9 @@ def main():
             body = urlencode({'token': token, 'radius': 3000, 'community': '', 'kind': 'all',
                               'code': code}).encode('utf-8')
             opener.open(Request(url + '/login', data=body), timeout=5).close()
-            with opener.open(url + '/', timeout=5) as response:
+            with opener.open(url + '/?view=candidates', timeout=5) as response:
                 admin_html = response.read().decode('utf-8')
-            assert '采集任务与候选审核' in admin_html and '待审核候选' in admin_html
+            assert '候选审核' in admin_html and '待审核共' in admin_html
             body = urlencode({'token': token, 'radius': 3000, 'community': '', 'kind': 'all',
                               'dataset': json.dumps(sample, ensure_ascii=False)}).encode('utf-8')
             with opener.open(Request(url + '/import', data=body), timeout=5) as response:
