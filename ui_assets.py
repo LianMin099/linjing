@@ -1442,7 +1442,7 @@ main{padding:16px 12px 30px}
 .page-feedback .fb-panel:has(.feedback-target-form[hidden]) .fb-panel-head{display:none}
 #feedback-nearby{padding:17px 20px}
 #feedback-nearby h2{font-size:16px;margin:0 0 8px}
-#feedback-nearby>p{margin:6px 0 12px}
+#feedback-nearby-results>p{margin:6px 0 12px}
 .feedback-community-form{display:grid;gap:7px;margin:0 0 16px}
 .feedback-community-form p{margin:0;overflow-wrap:anywhere}
 .feedback-community-current{color:#205c4b}

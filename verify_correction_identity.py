@@ -98,6 +98,9 @@ def main():
                     picker = html.split('class="feedback-community-form"', 1)[1].split('</form>', 1)[0]
                     assert '<select' not in picker and 'id="feedback-community-query"' in picker
                     assert 'name="community" value="{}"'.format(sample['id']) in picker
+                    assert html.count('id="feedback-nearby-results"') == 1
+                    results = html.split('id="feedback-nearby-results"', 1)[1]
+                    assert '第二步：选择具体网点' in results and 'data-feedback-target=' in results
                     assert '前往探索周边地图' in html
                 names = [place for place in rows if place['name'] == '中国工商银行']
                 assert len(names) == 2
