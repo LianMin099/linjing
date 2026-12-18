@@ -1204,9 +1204,10 @@ def feedback_nearby_picker(community, communities, rows, alternatives, tab, filt
             '<ul id="feedback-community-results" aria-label="匹配的小区" hidden></ul>'
             '<button type="submit">查看附近网点</button>'
             f'<script type="application/json">{searchable}</script></form>'
+            '<div id="feedback-nearby-results">'
             '<h2>第二步：选择具体网点</h2>'
             f'<p>{escape(community["name"])} 3 公里内有 {len(rows)} 处已收录网点，按直线距离由近到远。</p>'
-            + nearby + f'<p>没有找到？可以切换小区，或<a href="/?{explore_url}">前往探索周边地图</a>。</p></section>')
+            + nearby + f'<p>没有找到？可以切换小区，或<a href="/?{explore_url}">前往探索周边地图</a>。</p></div></section>')
 
 
 def feedback_selection(community, selected, alternate=''):

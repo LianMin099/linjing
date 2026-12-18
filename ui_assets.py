@@ -266,6 +266,7 @@ function setupFeedbackCommunitySearch(form, cards) {
   const apply = form.querySelector('button[type="submit"]');
   const field = form.elements.community;
   const applied = field.value;
+  const nearbyResults = form.closest('#feedback-nearby').querySelector('#feedback-nearby-results');
   const communities = JSON.parse(form.querySelector('script[type="application/json"]').textContent);
   let selected = applied;
   query.value = '';
@@ -277,6 +278,7 @@ function setupFeedbackCommunitySearch(form, cards) {
     current.textContent = name;
     apply.disabled = !selected;
     cards.forEach(card => { card.disabled = selected !== applied; });
+    nearbyResults.hidden = selected !== applied;
   };
   const showMessage = text => {
     message.textContent = text;
@@ -1437,6 +1439,7 @@ main{padding:16px 12px 30px}
 .public .page-feedback .selected-place-preview[hidden]{display:none}
 #feedback-nearby[hidden],.page-feedback .feedback-target-form[hidden],
 #fb-missing:checked~.fb-panels #feedback-nearby{display:none}
+.page-feedback .fb-panel:has(.feedback-target-form[hidden]) .fb-panel-head{display:none}
 #feedback-nearby{padding:17px 20px}
 #feedback-nearby h2{font-size:16px;margin:0 0 8px}
 #feedback-nearby>p{margin:6px 0 12px}
