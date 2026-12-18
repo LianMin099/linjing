@@ -1129,6 +1129,41 @@ def facility_records(db, hidden, is_admin, filters=None, paged=True):
     return head + listing + nav
 
 
+def correction_place_options(places):
+    """Label every correction target with evidence from its stored record."""
+    name_counts = {}
+    for place in places:
+        name_counts[place['name']] = name_counts.get(place['name'], 0) + 1
+    options = ['<option value="">请选择银行网点或 ATM</option>']
+    for place in places:
+        place_id = place['id']
+        name = place['name']
+        kind = place['kind']
+        kind_label = 'ATM' if kind == 'atm' else '银行网点'
+        address = (place['address'] or '').strip()
+        if address in ('', '未知', '待核对', '未知（待核对）', '地址待核实'):
+            address = '地址待核实'
+        reference = '{:.6f}, {:.6f}'.format(place['longitude'], place['latitude'])
+        label = f'{name} · {kind_label} · {address} · 编号 #{place_id}'
+        if name_counts[name] > 1:
+            label += f' · 参考点 {reference}'
+        options.append(
+            f'<option value="{place_id}" data-kind="{kind}" data-kind-label="{kind_label}"'
+            f' data-name="{escape(name, quote=True)}" data-address="{escape(address, quote=True)}"'
+            f' data-reference="{reference}">{escape(label)}</option>'
+        )
+    return ''.join(options)
+
+
+def correction_place_preview():
+    return ('<div class="selected-place-preview" hidden data-preview="address" aria-live="polite">'
+            '<div class="preview-top"><span class="preview-label">当前收录</span><span class="type-chip"></span></div>'
+            '<strong data-preview-name></strong><p data-preview-id></p>'
+            '<p class="preview-address"><b>当前地址</b><span data-preview-address></span></p>'
+            '<p><a data-preview-map target="_blank" rel="noopener noreferrer">在 OpenStreetMap 查看参考点</a>'
+            ' <span data-preview-reference></span>（经度、纬度，供核对位置）</p></div>')
+
+
 def feedback_hub(db, hidden, community, communities, radius, kind, filters, token=None):
     """Public correction & feedback page: pick a place, submit, see the result."""
     places = db.execute("SELECT * FROM places WHERE kind IN ('bank', 'atm') ORDER BY name, id").fetchall()
@@ -1154,16 +1189,12 @@ def feedback_hub(db, hidden, community, communities, radius, kind, filters, toke
                 '<span data-preview-address></span></p></div>' % tab)
 
     def correction_form(action_note=''):
-        opts = ''
-        for place in places:
-            label = place['name']
-            opts += '<option value="%s" data-kind="%s" data-kind-label="%s" data-address="%s">%s</option>' % (
-                place['id'], place['kind'], 'ATM' if place['kind'] == 'atm' else '银行网点', escape(place['address'], quote=True), escape(label))
+        opts = correction_place_options(places)
         return (
             '<form class="fb-form" method="post" action="/correction">' + hidden_for_form
             + '<div class="field-group"><label class="field-label" for="address-place">选择要纠错的地点<span class="req">*</span><span class="hint">先选网点，再填写正确地址</span></label>'
-            + '<select id="address-place" name="place_id" required data-place-select="address" aria-label="要纠错的地点">' + choose_place + opts + '</select></div>'
-            + place_preview('address')
+            + '<select id="address-place" name="place_id" required data-place-select="address" aria-label="要纠错的地点">' + opts + '</select></div>'
+            + correction_place_preview()
             + '<div class="field-group"><label class="field-label" for="correction-address">建议的正确地址<span class="req">*</span><span class="hint">如门牌号、楼栋或入口位置</span></label>'
             + '<input id="correction-address" name="address" maxlength="100" required autocomplete="off" placeholder="例如：深圳市龙岗区……路 12 号 1 栋"></div>'
             + '<div class="field-group"><label class="field-label" for="correction-reason">纠错依据<span class="req">*</span><span class="hint">告诉我们你依据什么</span></label>'
@@ -2391,7 +2422,8 @@ class DemoHandler(BaseHTTPRequestHandler):
                     raise ValueError('地址或纠错依据过长。')
                 place_id = 2
                 if self.server.pilot:
-                    raw_id = fields.get('place_id', [''])[0]
+                    place_ids = fields.get('place_id', [])
+                    raw_id = place_ids[0] if len(place_ids) == 1 else ''
                     if not raw_id.isascii() or not raw_id.isdigit() or len(raw_id) > 18:
                         raise ValueError('请选择有效的地点。')
                     place_id = int(raw_id)

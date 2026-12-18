@@ -273,11 +273,20 @@ if (feedbackDraft) {
       const option = select.selectedOptions[0];
       preview.hidden = !option || !option.value;
       if (preview.hidden) return;
-      preview.querySelector('[data-preview-name]').textContent = option.textContent;
+      preview.querySelector('[data-preview-name]').textContent = option.dataset.name || option.textContent;
       preview.querySelector('[data-preview-address]').textContent = option.dataset.address;
       const chip = preview.querySelector('.type-chip');
       chip.className = 'type-chip ' + option.dataset.kind;
       chip.textContent = option.dataset.kindLabel;
+      const correctionId = preview.querySelector('[data-preview-id]');
+      if (correctionId) {
+        correctionId.textContent = '地点编号 #' + option.value;
+        const [lon, lat] = option.dataset.reference.split(', ');
+        preview.querySelector('[data-preview-reference]').textContent = option.dataset.reference;
+        preview.querySelector('[data-preview-map]').href =
+          'https://www.openstreetmap.org/?mlat=' + encodeURIComponent(lat)
+          + '&mlon=' + encodeURIComponent(lon) + '#map=18/' + encodeURIComponent(lat) + '/' + encodeURIComponent(lon);
+      }
     }
     select.addEventListener('change', update);
     update();
