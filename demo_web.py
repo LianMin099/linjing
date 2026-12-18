@@ -1174,8 +1174,9 @@ def feedback_alternate_positions(community, communities, rows):
     return alternatives
 
 
-def feedback_nearby_picker(community, options, rows, alternatives, tab, filters):
+def feedback_nearby_picker(community, communities, rows, alternatives, tab, filters):
     key = tab if tab in ('address', 'closure') else 'address'
+    searchable = json.dumps([(home['id'], home['name']) for home in communities], ensure_ascii=True).replace('<', '\\u003c')
     offset, navigation = pager(dict(view='feedback', feedback_tab=key, bank_page=filters.get('bank_page', '1')),
                                3000, community['id'], 'bank_page', len(rows), 10, 'feedback-nearby')
     cards = ''.join(
@@ -1191,8 +1192,18 @@ def feedback_nearby_picker(community, options, rows, alternatives, tab, filters)
             '<form class="feedback-community-form" method="get" action="/">'
             '<input type="hidden" name="view" value="feedback">'
             f'<input type="hidden" name="feedback_tab" value="{key}">'
-            f'<label><select name="community" aria-label="附近的小区">{options}</select></label>'
-            '<button type="submit">查看附近网点</button></form>'
+            f'<input type="hidden" name="community" value="{community["id"]}">'
+            '<p class="feedback-community-current" aria-live="polite">'
+            f'当前小区：<strong id="feedback-community-name">{escape(community["name"])}</strong></p>'
+            '<label for="feedback-community-query">搜索小区名称</label>'
+            '<div class="feedback-community-actions">'
+            '<input id="feedback-community-query" type="search" placeholder="例如：黄阁、中海康城"'
+            ' autocomplete="off" aria-controls="feedback-community-results" readonly>'
+            '<button class="feedback-community-clear" type="button" hidden>清除</button></div>'
+            '<p id="feedback-community-message" aria-live="polite" hidden></p>'
+            '<ul id="feedback-community-results" aria-label="匹配的小区" hidden></ul>'
+            '<button type="submit">查看附近网点</button>'
+            f'<script type="application/json">{searchable}</script></form>'
             '<h2>第二步：选择具体网点</h2>'
             f'<p>{escape(community["name"])} 3 公里内有 {len(rows)} 处已收录网点，按直线距离由近到远。</p>'
             + nearby + f'<p>没有找到？可以切换小区，或<a href="/?{explore_url}">前往探索周边地图</a>。</p></section>')
@@ -1280,7 +1291,7 @@ def feedback_hub(db, hidden, community, communities, radius, kind, filters, toke
         + '<label for="fb-missing" class="fb-tab-label"><span class="icon">' + icon('chat') + '</span><span><strong>补充网点</strong><small>这里少收录了一家</small></span></label>'
         + '</div>'
         + '<div class="fb-panels">'
-        + feedback_nearby_picker(community, community_options, nearby, alternatives, tab, filters)
+        + feedback_nearby_picker(community, communities, nearby, alternatives, tab, filters)
         + '<section class="fb-panel" id="panel-address" role="tabpanel"><div class="fb-panel-head"><h2>纠正地址</h2></div>' + correction_form() + '</section>'
         + '<section class="fb-panel" id="panel-closure" role="tabpanel"><div class="fb-panel-head"><h2>报告疑似停业</h2></div>' + closure_form + '</section>'
         + '<section class="fb-panel" id="panel-missing" role="tabpanel"><div class="fb-panel-head"><h2>补充银行或 ATM</h2><p>告诉我们哪个小区附近有遗漏的网点，管理员会核实后再决定是否入库。</p></div>' + missing_form + '</section>'

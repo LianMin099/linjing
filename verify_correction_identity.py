@@ -95,6 +95,9 @@ def main():
                     cards.feed(html)
                     assert cards.ids == [place['id'] for place in rows[(page - 1) * 10:page * 10]]
                     assert 'id="address-place"' not in html and 'id="closure-place"' not in html
+                    picker = html.split('class="feedback-community-form"', 1)[1].split('</form>', 1)[0]
+                    assert '<select' not in picker and 'id="feedback-community-query"' in picker
+                    assert 'name="community" value="{}"'.format(sample['id']) in picker
                     assert '前往探索周边地图' in html
                 names = [place for place in rows if place['name'] == '中国工商银行']
                 assert len(names) == 2

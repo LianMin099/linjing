@@ -160,7 +160,7 @@ if(atlas){
 }
 // The original select keeps the form field and remains usable without popover support.
 if (typeof HTMLElement.prototype.showPopover === 'function') {
-  document.querySelectorAll('.finder .filters select, .feedback-community-form select').forEach((select, index) => {
+  document.querySelectorAll('.finder .filters select').forEach((select, index) => {
     const searchable = select.name === 'community';
     const options = Array.from(select.options);
     const trigger = document.createElement('button');
@@ -257,6 +257,108 @@ if (typeof HTMLElement.prototype.showPopover === 'function') {
   });
 }
 const feedbackDraft = document.getElementById('feedback-draft');
+function setupFeedbackCommunitySearch(form, cards) {
+  const query = form.querySelector('#feedback-community-query');
+  const results = form.querySelector('#feedback-community-results');
+  const current = form.querySelector('#feedback-community-name');
+  const message = form.querySelector('#feedback-community-message');
+  const clear = form.querySelector('.feedback-community-clear');
+  const apply = form.querySelector('button[type="submit"]');
+  const field = form.elements.community;
+  const applied = field.value;
+  const communities = JSON.parse(form.querySelector('script[type="application/json"]').textContent);
+  let selected = applied;
+  query.value = '';
+  query.readOnly = false;
+  clear.hidden = false;
+
+  const setSelection = (id, name) => {
+    selected = field.value = String(id);
+    current.textContent = name;
+    apply.disabled = !selected;
+    cards.forEach(card => { card.disabled = selected !== applied; });
+  };
+  const showMessage = text => {
+    message.textContent = text;
+    message.hidden = !text;
+  };
+  const closeResults = () => {
+    results.replaceChildren();
+    results.hidden = true;
+  };
+  const renderMatches = () => {
+    closeResults();
+    const keyword = query.value.trim().toLowerCase();
+    if (!keyword) {
+      showMessage('输入小区名称，选择匹配项。');
+      return;
+    }
+    const matches = communities.filter(([, name]) => name.toLowerCase().includes(keyword));
+    if (!matches.length) {
+      showMessage('没有找到匹配的小区，请换个关键词。');
+      return;
+    }
+    showMessage('找到 ' + matches.length + ' 个小区，请选择。');
+    const items = matches.map(([id, name]) => {
+      const row = document.createElement('li');
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.textContent = name;
+      button.addEventListener('click', () => {
+        setSelection(id, name);
+        query.value = name;
+        closeResults();
+        showMessage(selected === applied ? '' : '点击“查看附近网点”更新第二步。');
+        query.focus();
+      });
+      row.append(button);
+      return row;
+    });
+    results.append(...items);
+    results.hidden = false;
+  };
+  const search = () => {
+    setSelection('', '未选择');
+    renderMatches();
+  };
+  query.addEventListener('input', search);
+  clear.addEventListener('click', () => {
+    query.value = '';
+    search();
+    query.focus();
+  });
+  form.addEventListener('submit', event => {
+    if (!selected || field.value !== selected) event.preventDefault();
+  });
+  query.addEventListener('keydown', event => {
+    if (event.isComposing) return;
+    if (event.key === 'ArrowDown' && !results.hidden) {
+      event.preventDefault();
+      results.querySelector('button').focus();
+    }
+    if (event.key === 'Escape' && !results.hidden) {
+      event.preventDefault();
+      closeResults();
+      showMessage('继续输入以查找小区。');
+    }
+  });
+  results.addEventListener('keydown', event => {
+    const row = event.target.closest('li');
+    if (!row) return;
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      closeResults();
+      showMessage('继续输入以查找小区。');
+      query.focus();
+    } else if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
+      event.preventDefault();
+      const next = event.key === 'ArrowUp' ? row.previousElementSibling : row.nextElementSibling;
+      if (next) next.querySelector('button').focus();
+      else if (event.key === 'ArrowUp') query.focus();
+    }
+  });
+  return query;
+}
 if (feedbackDraft) {
   const draft = JSON.parse(feedbackDraft.textContent);
   const tab = ['address','closure','missing'].includes(draft.tab) ? draft.tab : 'address';
@@ -271,6 +373,7 @@ if (feedbackDraft) {
     const forms = Array.from(document.querySelectorAll('.feedback-target-form'));
     const filters = picker.querySelector('.feedback-community-form');
     const cards = Array.from(picker.querySelectorAll('[data-feedback-target]'));
+    const communitySearch = setupFeedbackCommunitySearch(filters, cards);
     const activeTab = () => document.querySelector('input[name="fb-tab"]:checked').value;
     const activeForm = () => forms.find(item => item.dataset.feedbackMode === activeTab());
     const showPicker = () => {
@@ -300,7 +403,6 @@ if (feedbackDraft) {
     };
     syncMode();
     picker.hidden = Boolean(activeForm() && !activeForm().hidden);
-    filters.addEventListener('change', () => filters.requestSubmit());
     cards.forEach(card => card.addEventListener('click', () => {
       const item = activeForm();
       if (!item) return;
@@ -313,8 +415,7 @@ if (feedbackDraft) {
     }));
     forms.forEach(item => item.querySelector('[data-feedback-reset]').addEventListener('click', () => {
       showPicker();
-      const input = filters.querySelector('.map-picker-trigger') || filters.elements.community;
-      input.focus();
+      communitySearch.focus();
     }));
     document.querySelectorAll('input[name="fb-tab"]').forEach(toggle => toggle.addEventListener('change', () => {
       showPicker();
@@ -1339,11 +1440,23 @@ main{padding:16px 12px 30px}
 #feedback-nearby{padding:17px 20px}
 #feedback-nearby h2{font-size:16px;margin:0 0 8px}
 #feedback-nearby>p{margin:6px 0 12px}
-.feedback-community-form{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:0 0 16px}
-.feedback-community-form label{display:block;flex:1 1 160px;min-width:0}
-.feedback-community-form select,.feedback-community-form .map-picker-trigger{width:100%}
-.feedback-community-form .map-picker-trigger{justify-content:space-between;background:#edf5f0;color:#205c4b}
-.feedback-community-form .map-picker-trigger span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.feedback-community-form{display:grid;gap:7px;margin:0 0 16px}
+.feedback-community-form p{margin:0;overflow-wrap:anywhere}
+.feedback-community-current{color:#205c4b}
+.feedback-community-form label{font-weight:600}
+.feedback-community-actions{display:flex;flex-wrap:wrap;gap:8px}
+.feedback-community-actions input{flex:1 1 160px;min-width:0}
+.feedback-community-actions input::-webkit-search-cancel-button{display:none}
+.feedback-community-actions button{min-height:40px}
+.feedback-community-actions .feedback-community-clear{
+  background:#f4f8f5;color:#205c4b;border:1px solid var(--line)}
+.feedback-community-form>button[type=submit]{justify-self:start}
+#feedback-community-results{list-style:none;margin:0;padding:4px;max-height:200px;overflow:auto;
+  border:1px solid var(--line);border-radius:8px;overscroll-behavior:contain}
+#feedback-community-results button{width:100%;justify-content:flex-start;min-height:40px;
+  background:white;color:#19382d;border:0;text-align:left;white-space:normal}
+#feedback-community-results button:is(:hover,:focus-visible){background:#e9f3ee;color:#134636}
+.feedback-community-form button:disabled,.feedback-nearby-list button:disabled{opacity:.55;cursor:not-allowed}
 .feedback-nearby-list{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;list-style:none;padding:0;margin:0 0 12px}
 .feedback-nearby-list li{display:grid;align-content:start;gap:8px;padding:12px;border:1px solid var(--line);border-radius:8px}
 .feedback-place-description p{margin:5px 0;overflow-wrap:anywhere}
@@ -1351,6 +1464,7 @@ main{padding:16px 12px 30px}
 .feedback-nearby-list button{white-space:normal}
 @media(max-width:700px){
   #feedback-nearby{padding:15px 12px}
+  .feedback-community-actions input{font-size:16px}
   .feedback-nearby-list{grid-template-columns:1fr}
 }
 .page-feedback .fb-panel-head p{margin-bottom:8px}
