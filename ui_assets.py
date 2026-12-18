@@ -160,7 +160,7 @@ if(atlas){
 }
 // The original select keeps the form field and remains usable without popover support.
 if (typeof HTMLElement.prototype.showPopover === 'function') {
-  document.querySelectorAll('.finder .filters select').forEach((select, index) => {
+  document.querySelectorAll('.finder .filters select, .feedback-community-form select').forEach((select, index) => {
     const searchable = select.name === 'community';
     const options = Array.from(select.options);
     const trigger = document.createElement('button');
@@ -266,31 +266,61 @@ if (feedbackDraft) {
     const field = form.elements.namedItem(key);
     if (field && draft[key]) field.value = draft[key];
   }
-  document.querySelectorAll('[data-place-select]').forEach(select => {
-    const preview = document.querySelector('[data-preview="' + select.dataset.placeSelect + '"]');
-    if (!preview) return;
-    function update() {
-      const option = select.selectedOptions[0];
-      preview.hidden = !option || !option.value;
-      if (preview.hidden) return;
-      preview.querySelector('[data-preview-name]').textContent = option.dataset.name || option.textContent;
-      preview.querySelector('[data-preview-address]').textContent = option.dataset.address;
-      const chip = preview.querySelector('.type-chip');
-      chip.className = 'type-chip ' + option.dataset.kind;
-      chip.textContent = option.dataset.kindLabel;
-      const correctionId = preview.querySelector('[data-preview-id]');
-      if (correctionId) {
-        correctionId.textContent = '地点编号 #' + option.value;
-        const [lon, lat] = option.dataset.reference.split(', ');
-        preview.querySelector('[data-preview-reference]').textContent = option.dataset.reference;
-        preview.querySelector('[data-preview-map]').href =
-          'https://www.openstreetmap.org/?mlat=' + encodeURIComponent(lat)
-          + '&mlon=' + encodeURIComponent(lon) + '#map=18/' + encodeURIComponent(lat) + '/' + encodeURIComponent(lon);
+  const picker = document.getElementById('feedback-nearby');
+  if (picker) {
+    const forms = Array.from(document.querySelectorAll('.feedback-target-form'));
+    const filters = picker.querySelector('.feedback-community-form');
+    const cards = Array.from(picker.querySelectorAll('[data-feedback-target]'));
+    const activeTab = () => document.querySelector('input[name="fb-tab"]:checked').value;
+    const activeForm = () => forms.find(item => item.dataset.feedbackMode === activeTab());
+    const showPicker = () => {
+      for (const item of forms) {
+        item.hidden = true;
+        item.elements.place_id.value = '';
+        item.querySelector('[data-feedback-description]').replaceChildren();
+        item.querySelectorAll('input:not([type="hidden"]), textarea').forEach(field => {
+          field.value = '';
+          field.dispatchEvent(new Event('input'));
+        });
       }
-    }
-    select.addEventListener('change', update);
-    update();
-  });
+      picker.hidden = false;
+    };
+    const syncMode = () => {
+      const closure = activeTab() === 'closure';
+      const mode = closure ? 'closure' : 'address';
+      filters.elements.feedback_tab.value = mode;
+      picker.querySelectorAll('a[href*="bank_page="]').forEach(link => {
+        const url = new URL(link.href);
+        url.searchParams.set('feedback_tab', mode);
+        link.href = url.pathname + url.search + url.hash;
+      });
+      cards.forEach(card => {
+        card.textContent = closure ? '选择这家网点报告停业' : '选择这家网点纠错';
+      });
+    };
+    syncMode();
+    picker.hidden = Boolean(activeForm() && !activeForm().hidden);
+    filters.addEventListener('change', () => filters.requestSubmit());
+    cards.forEach(card => card.addEventListener('click', () => {
+      const item = activeForm();
+      if (!item) return;
+      const description = card.parentElement.querySelector('.feedback-place-description');
+      item.elements.place_id.value = card.dataset.feedbackTarget;
+      item.querySelector('[data-feedback-description]').replaceChildren(description.cloneNode(true));
+      item.hidden = false;
+      picker.hidden = true;
+      item.querySelector('[data-feedback-selection]').focus();
+    }));
+    forms.forEach(item => item.querySelector('[data-feedback-reset]').addEventListener('click', () => {
+      showPicker();
+      const input = filters.querySelector('.map-picker-trigger') || filters.elements.community;
+      input.focus();
+    }));
+    document.querySelectorAll('input[name="fb-tab"]').forEach(toggle => toggle.addEventListener('change', () => {
+      showPicker();
+      syncMode();
+    }));
+  }
   document.querySelectorAll('output[data-count]').forEach(counter => {
     const field = document.getElementById(counter.dataset.count);
     const update = () => { counter.value = field.value.length + ' / ' + field.maxLength; };
@@ -1304,6 +1334,25 @@ main{padding:16px 12px 30px}
 .public .page-feedback .fb-tabs,.v-homes .directory-labels{background:#e9f1ec;color:#355c4d}
 .public .page-feedback .fb-tabs label{color:#294e41}
 .public .page-feedback .selected-place-preview[hidden]{display:none}
+#feedback-nearby[hidden],.page-feedback .feedback-target-form[hidden],
+#fb-missing:checked~.fb-panels #feedback-nearby{display:none}
+#feedback-nearby{padding:17px 20px}
+#feedback-nearby h2{font-size:16px;margin:0 0 8px}
+#feedback-nearby>p{margin:6px 0 12px}
+.feedback-community-form{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:0 0 16px}
+.feedback-community-form label{display:block;flex:1 1 160px;min-width:0}
+.feedback-community-form select,.feedback-community-form .map-picker-trigger{width:100%}
+.feedback-community-form .map-picker-trigger{justify-content:space-between;background:#edf5f0;color:#205c4b}
+.feedback-community-form .map-picker-trigger span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.feedback-nearby-list{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;list-style:none;padding:0;margin:0 0 12px}
+.feedback-nearby-list li{display:grid;align-content:start;gap:8px;padding:12px;border:1px solid var(--line);border-radius:8px}
+.feedback-place-description p{margin:5px 0;overflow-wrap:anywhere}
+.feedback-place-description strong{overflow-wrap:anywhere}
+.feedback-nearby-list button{white-space:normal}
+@media(max-width:700px){
+  #feedback-nearby{padding:15px 12px}
+  .feedback-nearby-list{grid-template-columns:1fr}
+}
 .page-feedback .fb-panel-head p{margin-bottom:8px}
 .page-feedback .fb-form .field-group{min-width:0}
 .public .auth-art .eyebrow{color:#b8e5cc}

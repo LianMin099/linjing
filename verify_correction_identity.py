@@ -11,33 +11,15 @@ from threading import Thread
 from urllib.parse import urlencode
 
 
-class AddressOptions(HTMLParser):
+class NearbyCards(HTMLParser):
     def __init__(self):
         super().__init__()
-        self.active = False
-        self.required = False
-        self.current = None
-        self.options = {}
+        self.ids = []
 
     def handle_starttag(self, tag, attrs):
-        attrs = dict(attrs)
-        if tag == 'select' and attrs.get('id') == 'address-place':
-            self.active = True
-            self.required = 'required' in attrs and attrs.get('name') == 'place_id'
-        if self.active and tag == 'option':
-            self.current = attrs['value']
-            assert self.current not in self.options
-            self.options[self.current] = ''
-
-    def handle_endtag(self, tag):
-        if tag == 'option':
-            self.current = None
-        if tag == 'select':
-            self.active = False
-
-    def handle_data(self, text):
-        if self.current is not None:
-            self.options[self.current] += text
+        target = dict(attrs).get('data-feedback-target')
+        if tag == 'button' and target:
+            self.ids.append(int(target))
 
 
 def main():
@@ -46,7 +28,9 @@ def main():
     parser.add_argument('--tree', type=Path, default=Path(__file__).parent)
     args = parser.parse_args()
     sys.path.insert(0, str(args.tree.resolve()))
-    from demo_web import DemoHandler, LocalDemoServer
+    from demo_web import (DemoHandler, LocalDemoServer, feedback_alternate_positions,
+                          feedback_place_description)
+    from linjing_db import nearby_banks
 
     class Handler(DemoHandler):
         def log_message(self, *args):
@@ -84,21 +68,40 @@ def main():
                         with client.getresponse() as response:
                             return response.status, response.headers, response.read().decode()
 
-                status, _, html = request('/?view=feedback')
-                assert status == 200
-                options = AddressOptions()
-                options.feed(html)
-                assert options.required and options.options.pop('') == '请选择银行网点或 ATM'
+                communities = db.execute("SELECT * FROM places WHERE kind='community'").fetchall()
                 places = db.execute("SELECT * FROM places WHERE kind IN ('bank', 'atm')").fetchall()
-                assert len(places) == len(set(options.options.values())) == 70
-                assert set(options.options) == {str(p['id']) for p in places}
+                assert len(communities) == 753 and len(places) == 70
+                empty_home = None
+                for home in communities:
+                    rows = nearby_banks(db, home['id'], 3000)
+                    if not rows:
+                        empty_home = home
+                    assert all(place['distance_m'] <= 3000 for place in rows)
+                    alternatives = feedback_alternate_positions(home, communities, rows)
+                    descriptions = [feedback_place_description(home, place, alternatives.get(place['id'], ''))
+                                    for place in rows]
+                    assert len(descriptions) == len(set(descriptions)), home['name']
+                assert empty_home is not None
+                status, _, html = request('/?' + urlencode(dict(view='feedback', community=empty_home['id'])))
+                assert status == 200 and '这个小区 3 公里内没有已收录网点。' in html
+                assert '前往探索周边地图' in html
+                sample = next(home for home in communities if home['name'] == '奥林华府')
+                rows = nearby_banks(db, sample['id'], 3000)
+                for page in range(1, (len(rows) + 9) // 10 + 1):
+                    status, _, html = request('/?' + urlencode(dict(
+                        view='feedback', community=sample['id'], bank_page=page)))
+                    assert status == 200
+                    cards = NearbyCards()
+                    cards.feed(html)
+                    assert cards.ids == [place['id'] for place in rows[(page - 1) * 10:page * 10]]
+                    assert 'id="address-place"' not in html and 'id="closure-place"' not in html
+                    assert '前往探索周边地图' in html
+                names = [place for place in rows if place['name'] == '中国工商银行']
+                assert len(names) == 2
+                assert feedback_place_description(sample, names[0]) != feedback_place_description(sample, names[1])
                 counts = Counter(p['name'] for p in places)
                 duplicates = [p for p in places if counts[p['name']] > 1]
                 assert sum(n > 1 for n in counts.values()) == 12 and len(duplicates) == 43
-                for p in duplicates:
-                    label = options.options[str(p['id'])]
-                    assert '参考点' in label and ('编号 #{}'.format(p['id'])) in label
-                    assert '{:.6f}, {:.6f}'.format(p['longitude'], p['latitude']) in label
                 _, headers, _ = request('/login', {'token': server.token, 'code': server.admin_code})
                 cookie = headers['Set-Cookie'].split(';')[0]
                 fields = dict(token=server.token, address='隔离验证新地址', reason='仅供隔离回归验证')
@@ -110,6 +113,14 @@ def main():
                 def snapshot():
                     return {r['id']: tuple(r) for r in db.execute(
                         'SELECT id,address,version,updated_at FROM places')}
+
+                before = snapshot()
+                target = names[1]['id']
+                assert request('/facility-feedback', dict(
+                    token=server.token, view='feedback', community=sample['id'], place_id=target,
+                    feedback_kind='closure', description='仅供隔离回归验证'))[0] == 303
+                row = db.execute('SELECT place_id,status FROM facility_feedback ORDER BY id DESC LIMIT 1').fetchone()
+                assert row['place_id'] == target and row['status'] == 'pending' and snapshot() == before
 
                 for place in duplicates:
                     before = snapshot()
@@ -124,7 +135,7 @@ def main():
                     after = snapshot()
                     assert [i for i in before if before[i] != after[i]] == [target]
                     assert after[target][1] == address and after[target][2] == before[target][2] + 1
-                print('PASS 70 unique labels, 12 duplicate groups, 43 individual approvals, and invalid IDs')
+                print('PASS 753 nearby lists, 12 duplicate groups, 43 individual approvals, closure, and invalid IDs')
             finally:
                 server.shutdown()
                 loop.join()
