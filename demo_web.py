@@ -2014,7 +2014,11 @@ class DemoHandler(BaseHTTPRequestHandler):
                 self.server.public_pages[self.path] = (revision, time.monotonic() + 15, body)
         encoded = accepts_gzip(self.headers.get_all('Accept-Encoding', []))
         if encoded:
-            body = gzip.compress(body, compresslevel=1, mtime=0)
+            try:
+                body = gzip.compress(body, compresslevel=1, mtime=0)
+            except TypeError:
+                # Python 3.7's gzip.compress does not accept mtime.
+                body = gzip.compress(body, compresslevel=1)
         self.send_response(status)
         self.send_header('Content-Type', 'text/html; charset=utf-8')
         self.send_header('Vary', 'Accept-Encoding')
