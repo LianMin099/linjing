@@ -269,8 +269,13 @@ def nearby_communities(db, bank_id, radius_m):
     ).fetchone()
     if center is None:
         raise ValueError('找不到对应银行或 ATM')
+    return communities_within(center, db.execute("SELECT * FROM places WHERE kind = 'community'"), radius_m)
+
+
+def communities_within(center, communities, radius_m):
+    """Find nearby communities from the caller's current rows, ordered by distance and ID."""
     matches = []
-    for place in db.execute("SELECT * FROM places WHERE kind = 'community'"):
+    for place in communities:
         distance = distance_m(center, (place['longitude'], place['latitude']))
         if distance <= radius_m:
             matches.append(dict(place, distance_m=distance))

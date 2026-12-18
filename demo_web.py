@@ -9,6 +9,7 @@ from functools import lru_cache
 from http.client import HTTPException
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+import gzip
 import json
 import math
 import os
@@ -36,7 +37,7 @@ from collection_jobs import (COMMUNITY_NOTICE_SOURCES, create_file_job, create_u
                              review_candidate, run_due_jobs, run_job, enqueue_osm,
                              recover_osm, claim_osm, finish_osm, priority_due_regions, enqueue_priority_osm, schedule_due_osm)
 from linjing_db import (connect, ensure_verification_table, ensure_query_interest_table,
-                        latest_verifications, nearby_banks, nearby_communities, priority_queue,
+                        communities_within, latest_verifications, nearby_banks, nearby_communities, priority_queue,
                         record_query_interest, record_verification, review_correction,
                         submit_address_correction, ensure_place_details, BANK_FIELDS, COMMUNITY_FIELDS,
                         ensure_feedback_table, submit_facility_feedback, resolve_facility_feedback, distance_m,
@@ -377,10 +378,11 @@ def distance_label(meters):
     return f'{meters / 1000:.2f} 公里'
 
 
-def community_links(db, place):
+def community_links(db, place, matches=None):
     if place['kind'] != 'bank':
         return ''
-    matches = nearby_communities(db, place['id'], 3000)
+    if matches is None:
+        matches = nearby_communities(db, place['id'], 3000)
     if not matches:
         return '<details><summary>查看网点周边小区</summary><p>3 公里内暂无已入库小区。</p></details>'
     links = ''.join(
@@ -1272,8 +1274,15 @@ def explore_page(db, token, radius, is_admin, filters, map_config, communities, 
 
     # result cards
     cards = ''
+    reverse_matches = {}
     for number, row in enumerate(page_rows, 1):
         place_id = row['id']
+        matches = None
+        if row['kind'] == 'bank':
+            bank_center = (row['longitude'], row['latitude'])
+            if bank_center not in reverse_matches:
+                reverse_matches[bank_center] = communities_within(bank_center, communities, 3000)
+            matches = reverse_matches[bank_center]
         check = checks.get(place_id)
         addr_short = escape(location_hint(community, row))
         corrections_pending = db.execute("SELECT COUNT(*) FROM corrections WHERE place_id=? AND status='pending'", (place_id,)).fetchone()[0]
@@ -1312,7 +1321,7 @@ def explore_page(db, token, radius, is_admin, filters, map_config, communities, 
                 num=number, chip=kind_chip(row['kind']), addr=addr_short, distance=distance_label(row['distance_m']),
                 version=row['version'], verification=escape(verification_state(row, check)),
                 service=place_detail_html(row, BANK_FIELDS), verification_evidence=verification_evidence(check),
-                sources=place_sources(references.get(place_id)), community_links=community_links(db, row),
+                sources=place_sources(references.get(place_id)), community_links=community_links(db, row, matches),
                 pending=notice_bits, hidden=hidden, edit_icon=icon('edit'), pin_icon=icon('pin'), info_icon=icon('info'),
                 chevron=icon('chevron')))
     empty_html = ''
@@ -1895,6 +1904,26 @@ class LocalDemoServer(ThreadingHTTPServer):
 
 
 
+def accepts_gzip(header_values):
+    """Only compress for clients explicitly accepting gzip with positive quality."""
+    for header in header_values:
+        for entry in header.split(','):
+            coding, *parameters = entry.split(';')
+            if coding.strip().lower() != 'gzip':
+                continue
+            quality = 1.0
+            for parameter in parameters:
+                name, _, value = parameter.partition('=')
+                if name.strip().lower() == 'q':
+                    try:
+                        quality = float(value)
+                    except ValueError:
+                        quality = 0.0
+            if 0.0 < quality <= 1.0:
+                return True
+    return False
+
+
 class DemoHandler(BaseHTTPRequestHandler):
     def log_message(self, format, *args):
         # Map SDK query strings can carry credentials; do not log request URLs.
@@ -1983,8 +2012,18 @@ class DemoHandler(BaseHTTPRequestHandler):
             body = content.encode('utf-8')
             if cacheable:
                 self.server.public_pages[self.path] = (revision, time.monotonic() + 15, body)
+        encoded = accepts_gzip(self.headers.get_all('Accept-Encoding', []))
+        if encoded:
+            try:
+                body = gzip.compress(body, compresslevel=1, mtime=0)
+            except TypeError:
+                # Python 3.7's gzip.compress does not accept mtime.
+                body = gzip.compress(body, compresslevel=1)
         self.send_response(status)
         self.send_header('Content-Type', 'text/html; charset=utf-8')
+        self.send_header('Vary', 'Accept-Encoding')
+        if encoded:
+            self.send_header('Content-Encoding', 'gzip')
         self.send_header('Content-Length', str(len(body)))
         self.send_header('Cache-Control', 'no-store')
         self.end_headers()

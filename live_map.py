@@ -120,11 +120,27 @@ def map_widget(community, rows, radius, config, fallback, school=None, nearby_ho
     try {
       if (!window.AMap) throw new Error();
       async function convertGpsList(input) {
-        const converted = [];
+        const keys = input.map(position => position.map(value => Number(value).toFixed(6)).join(','));
+        const converted = new Map();
+        const missing = new Set();
+        const storageKey = key => 'linjing:amap:gps-to-gcj02:v1:' + key;
+        const validPosition = point => Array.isArray(point) && point.length === 2
+          && point.every(Number.isFinite) && Math.abs(point[0]) <= 180 && Math.abs(point[1]) <= 90;
+        for (const key of new Set(keys)) {
+          let point;
+          try {
+            point = JSON.parse(window.sessionStorage.getItem(storageKey(key)));
+          } catch {
+            // Private browsing settings, quota and malformed entries must not block the map.
+          }
+          if (validPosition(point)) converted.set(key, point);
+          else missing.add(key);
+        }
+        const pending = [...missing];
         // The provider accepts up to 40 GPS points in one conversion request.
-        for (let start = 0; start < input.length; start += 40) {
-          const batch = input.slice(start, start + 40);
-          const locations = batch.map(position => position.map(value => Number(value).toFixed(6)).join(',')).join('|');
+        for (let start = 0; start < pending.length; start += 40) {
+          const batch = pending.slice(start, start + 40);
+          const locations = batch.join('|');
           const query = new URLSearchParams({locations, coordsys:'gps', output:'json'});
           const response = await fetch('/_AMapService/v3/assistant/coordinate/convert?' + query);
           if (!response.ok) throw new Error('conversion:http');
@@ -132,11 +148,18 @@ def map_widget(community, rows, radius, config, fallback, school=None, nearby_ho
           if (result.status !== '1' || typeof result.locations !== 'string')
             throw new Error('conversion:service');
           const points = result.locations.split(';').map(value => value.split(',').map(Number));
-          if (points.length !== batch.length || points.some(point => point.length !== 2 || !point.every(Number.isFinite)))
+          if (points.length !== batch.length || points.some(point => !validPosition(point)))
             throw new Error('conversion:coordinates');
-          converted.push(...points);
+          for (let i = 0; i < batch.length; i++) {
+            converted.set(batch[i], points[i]);
+            try {
+              window.sessionStorage.setItem(storageKey(batch[i]), JSON.stringify(points[i]));
+            } catch {
+              // This page still has the converted position in memory.
+            }
+          }
         }
-        return converted;
+        return keys.map(key => converted.get(key));
       }
       status.textContent = '正在准备地图位置…';
       const hasSchool = Array.isArray(data.school) && data.school.length === 2;
