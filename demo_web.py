@@ -556,7 +556,7 @@ def jobs_panel(db, hidden, filters, overview=False):
                   % (area_label, job['id'], {'scheduled':'定时','offline':'离线导入'}.get(job['trigger'], '手动'), provider_name,
                      ('<br>结束 %s<br><span style="color:#9b3c33">%s</span>' % (local_time(job['finished_at']), escape(job['error']))) if job['error'] else ('<br>完成 %s 北京时间' % local_time(job['finished_at']) if job['finished_at'] else '')))
         if job['trigger'] == 'offline':
-            detail += ('<details><summary>离线包摘要</summary><small style="overflow-wrap:anywhere">'
+            detail += ('<details class="job-package-digest"><summary>离线包摘要</summary><small style="overflow-wrap:anywhere">'
                        '文件 SHA-256<br>%s<br>官网响应 SHA-256<br>%s</small></details>'
                        % (escape(job['source_path']), escape(job['response_sha256'])))
         rows += ('<tr><td data-label="区域 / 来源">%s</td><td data-label="开始时间（北京时间）">%s</td>'
@@ -644,7 +644,7 @@ def statistics_panel(db, communities, filters=None, radius=3000):
     chart = ''
     for r, n in coverage.items():
         unit = ('%g 公里' % (r / 1000)) if r >= 1000 else ('%d 米' % r)
-        chart += ('<li><div class="bar-meta"><strong>%s内</strong><span>%d 个<small>小区</small></span></div>'
+        chart += ('<li><div class="bar-meta"><strong>%s内</strong><span>%d 个小区</span></div>'
                   '<div class="bar-track"><i style="width:%.3f%%"></i></div><span class="bar-share">%.0f%%</span></li>'
                   % (unit, n, 100 * n / total, 100 * n / total))
     sort = filters.get('sort', 'count')
@@ -1057,7 +1057,8 @@ def correction_list(db, hidden, can_review, filters=None, paged=False):
             + f'<p class="record-title">{escape(row["name"])}</p>'
             + '<div class="address-pair"><div><small>当前地址</small><p>%s</p></div><span>→</span>'
               '<div><small>建议地址</small><p>%s</p></div></div>' % (escape(row['old_address']), escape(row['proposed_address']))
-            + f'<p class="record-reason"><b>纠错依据</b><span>{escape(row["reason"])}</span></p>'
+            + (f'<p class="record-reason"><b>纠错依据</b><span>{escape(row["reason"])}</span></p>' if can_review else
+               f'<details class="feedback-reason"><summary>查看纠错依据</summary><p>{escape(row["reason"])}</p></details>')
             + f'<p class="record-reason"><b>提交时间</b><span>{escape(local_time(row["submitted_at"]))} 北京时间</span></p>'
             + check + buttons + '</li>')
     if records:
@@ -1148,7 +1149,8 @@ def feedback_place_description(community, place, alternate=''):
     if address in ('', '未知', '待核对', '未知（待核对）', '地址待核实'):
         address = '地址待核实'
     return (f'<div class="feedback-place-description">{kind_chip(place["kind"])} '
-            f'<strong>{escape(place["name"])}</strong><p>{escape(position)}</p>'
+            f'<strong>{escape(place["name"])}</strong><p class="feedback-distance">'
+            + escape(position).replace('（直线距离）', '<span>（直线距离）</span>') + '</p>'
             + (f'<p>也可核对：{escape(alternate)}</p>' if alternate else '')
             + f'<p><b>当前地址：</b>{escape(address)}</p></div>')
 
@@ -1197,8 +1199,9 @@ def feedback_nearby_picker(community, communities, rows, alternatives, tab, filt
             f'当前小区：<strong id="feedback-community-name">{escape(community["name"])}</strong></p>'
             '<label for="feedback-community-query">搜索小区名称</label>'
             '<div class="feedback-community-actions">'
-            '<input id="feedback-community-query" type="search" placeholder="例如：黄阁、中海康城"'
+            '<div class="feedback-community-input"><input id="feedback-community-query" type="search" placeholder="例如：黄阁、中海康城"'
             ' autocomplete="off" aria-controls="feedback-community-results" readonly>'
+            '<span class="feedback-community-chevron" aria-hidden="true"></span></div>'
             '<button class="feedback-community-clear" type="button" hidden>清除</button></div>'
             '<p id="feedback-community-message" aria-live="polite" hidden></p>'
             '<ul id="feedback-community-results" aria-label="匹配的小区" hidden></ul>'
@@ -1505,8 +1508,8 @@ def signin_page(hidden, notice):
 
 def _metric(key, label, value, hint, symbol, tone=''):
     return ('<a class="metric%s" href="/?view=%s"><span class="metric-top"><span class="metric-ico">%s</span>'
-            '<span class="metric-go">%s</span></span><span class="metric-label">%s</span><strong>%s</strong><small>%s</small></a>'
-            % ((' metric-' + tone) if tone else '', key, icon(symbol), icon('arrow'), escape(label), value, escape(hint)))
+            '<span class="metric-label">%s</span><span class="metric-go">%s</span></span><strong>%s</strong><small>%s</small></a>'
+            % ((' metric-' + tone) if tone else '', key, icon(symbol), escape(label), icon('arrow'), value, escape(hint)))
 
 
 def offline_form(hidden):
@@ -1584,7 +1587,7 @@ def notice_cards(db, hidden):
             '<a href="/?view=jobs">刷新状态</a></div>'
             '<p>仅匹配校园 3 公里内已收录的小区。以下时间均为北京时间。</p>'
             '<div class="notice-grid">' + ''.join(cards) + '</div>' + offline_form(hidden) +
-            '<details><summary>使用依据与范围</summary><p>每个来源至少间隔 5 分钟。仅提取公开事实和出处，不转载全文。'
+            '<details class="jobs-usage"><summary>使用依据与范围</summary><p>每个来源至少间隔 5 分钟。仅提取公开事实和出处，不转载全文。'
             '招生地段按年度公示，绿色物业按授予时间记录。审核时请核对发布机构的使用条件。'
             '<a href="' + PERMISSION + '" target="_blank" rel="noreferrer">著作权法第五条参考 ↗</a></p></details></section>')
 
@@ -1732,7 +1735,7 @@ def history_page(db, hidden, filters, radius, collectors_read=None):
                         err, ('<p class="record-reason"><b>说明</b><span>候选审核记录见「候选审核」页面，只展示待审核批次。</span></p>')))
         content = '<ol class="record-list">' + rows + '</ol>' if rows else '<div class="empty">暂无采集与导入任务记录。</div>'
     links = ('<section class="surface" style="padding:18px 22px"><h2 style="margin-bottom:0">相关处理入口</h2>'
-             '<div class="queue-summary" style="margin:12px 0 0;flex-wrap:wrap">'
+             '<div class="queue-summary history-links">'
              '<a href="/?view=reviews" class="btn-secondary">待审纠错 %s 条</a>'
              '<a href="/?view=candidates" class="btn-secondary">待审核候选 %s 条</a>'
              '<a href="/?view=inbox" class="btn-secondary">待处理反馈 %s 条</a>'

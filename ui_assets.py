@@ -291,16 +291,12 @@ function setupFeedbackCommunitySearch(form, cards) {
   const renderMatches = () => {
     closeResults();
     const keyword = query.value.trim().toLowerCase();
-    if (!keyword) {
-      showMessage('输入小区名称，选择匹配项。');
-      return;
-    }
     const matches = communities.filter(([, name]) => name.toLowerCase().includes(keyword));
     if (!matches.length) {
       showMessage('没有找到匹配的小区，请换个关键词。');
       return;
     }
-    showMessage('找到 ' + matches.length + ' 个小区，请选择。');
+    showMessage(keyword ? '找到 ' + matches.length + ' 个小区，请选择。' : '');
     const items = matches.map(([id, name]) => {
       const row = document.createElement('li');
       const button = document.createElement('button');
@@ -324,6 +320,14 @@ function setupFeedbackCommunitySearch(form, cards) {
     renderMatches();
   };
   query.addEventListener('input', search);
+  const openEmptyPicker = () => {
+    if (!query.value.trim() && results.hidden) renderMatches();
+  };
+  query.addEventListener('focus', openEmptyPicker);
+  query.addEventListener('click', openEmptyPicker);
+  form.addEventListener('focusout', event => {
+    if (!form.contains(event.relatedTarget)) closeResults();
+  });
   clear.addEventListener('click', () => {
     query.value = '';
     search();
@@ -349,9 +353,9 @@ function setupFeedbackCommunitySearch(form, cards) {
     if (!row) return;
     if (event.key === 'Escape') {
       event.preventDefault();
+      query.focus();
       closeResults();
       showMessage('继续输入以查找小区。');
-      query.focus();
     } else if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
       event.preventDefault();
       const next = event.key === 'ArrowUp' ? row.previousElementSibling : row.nextElementSibling;
@@ -1539,5 +1543,70 @@ main{padding:16px 12px 30px}
   .v-jobs .official-sources,.v-jobs .jobs-campus{padding:12px}
   .v-jobs .jobs-advanced{padding-inline:12px}
   .v-jobs .jobs-advanced input[type=file]{display:block;width:100%}
+}
+
+/* Feedback picker and processing records */
+.feedback-community-input{position:relative;flex:1 1 160px;min-width:0}
+.feedback-community-input input{width:100%;padding-inline-end:40px}
+.feedback-community-chevron{position:absolute;inset-inline-end:17px;top:16px;width:8px;height:8px;
+  border-right:2px solid var(--muted);border-bottom:2px solid var(--muted);transform:rotate(45deg);pointer-events:none}
+.feedback-nearby-list{max-height:460px;overflow-y:auto;padding:2px 6px 4px 2px}
+.feedback-nearby-list li{display:flex;flex-direction:column;min-width:0}
+.feedback-nearby-list li>button{margin-top:auto}
+.feedback-distance{font-size:.92em}
+.feedback-distance span{white-space:nowrap}
+.page-feedback .feedback-records{align-items:stretch}
+.feedback-records .activity{min-width:0}
+.feedback-records .record-list{max-height:460px;overflow-y:auto;padding-inline-end:6px;overflow-wrap:anywhere}
+.feedback-reason{font-size:13px;padding:7px 0}
+.feedback-reason summary{cursor:pointer;color:var(--blue);width:fit-content}
+.feedback-reason p{margin:6px 0 0;white-space:pre-wrap}
+@media(min-width:701px){.page-feedback .fb-side{position:sticky;top:84px}}
+
+/* Coverage and sign-in */
+.reach .coverage-bars li{display:grid;align-items:center}
+.reach .bar-meta{display:flex;flex-direction:column;align-items:flex-start;gap:3px;text-align:left}
+.reach .bar-share{text-align:right}
+.v-signin main{min-height:calc(100svh - var(--top));display:grid;align-items:center}
+.v-signin .auth-page{width:min(100%,980px);margin:0 auto;gap:0;align-items:stretch;background:#fff;
+  border:1px solid var(--line);border-radius:16px;overflow:hidden;box-shadow:0 10px 32px #172d4514}
+.v-signin .auth-page>*{border:0;box-shadow:none;border-radius:0}
+.v-signin .auth-page .auth-art{background:#173754}
+.v-signin .auth-page .auth-art .eyebrow{color:#c7ddf1}
+.v-signin .auth-card{align-self:stretch;display:flex;flex-direction:column;justify-content:center}
+.v-signin .auth-card input:focus{outline:2px solid #204d70;outline-offset:2px;border-color:#204d70}
+.public.v-signin .auth-card button[type=submit]{background:#204d70;color:white}
+.public.v-signin .auth-card button[type=submit]:hover{background:#173754}
+
+/* Dashboard and collection history */
+.v-dashboard .metric{grid-template-columns:minmax(0,1fr);grid-template-rows:auto auto 1fr;gap:6px;text-align:left}
+.v-dashboard .metric-top{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:6px;align-items:center}
+.v-dashboard .metric :is(strong,small){grid-column:1;justify-self:start;text-align:left}
+.v-dashboard .donut-row .bar-row>b{white-space:nowrap;min-width:48px;text-align:right}
+.v-dashboard .donut-row .barlabel{white-space:nowrap}
+.v-dashboard .rank-name{display:flex;align-items:center;gap:8px;min-width:0}
+.v-dashboard .rank-no{display:grid;place-items:center;flex:0 0 24px;height:24px;border-radius:6px;background:#edf3f8;color:#204d70}
+.history-links{display:flex;flex-wrap:wrap;gap:10px;margin:12px 0 0}
+.history-links a:hover{background:#e7eff7;color:#173754}
+.v-jobs #notice-history{padding:16px;background:#fff;border:1px solid var(--line);border-radius:12px}
+.v-jobs #notice-history>.row{flex-wrap:wrap;gap:10px}
+.v-jobs #notice-history h2,.v-jobs #notice-history .job-filter{margin:0}
+.v-jobs .job-filter{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+.v-jobs .job-filter :is(select,button){box-sizing:border-box;height:40px}
+.v-jobs #notice-history th{background:#edf3f8;color:#294660}
+.v-jobs #notice-history tbody :is(tr,td){background:#fff}
+.v-jobs #notice-history tbody tr:hover td{background:#f5f8fc}
+.v-jobs #notice-history td{border-bottom:1px solid var(--line)}
+.v-jobs #notice-history .job-package-digest{margin-top:4px;color:#52697e;font-size:12px}
+.v-jobs #notice-history .job-package-digest summary{padding:2px 0;cursor:pointer}
+.v-jobs .official-sources>:is(.jobs-offline,.jobs-usage){background:#f5f8fc;border:1px solid var(--line);
+  border-radius:8px;margin:6px 0 0;padding:0 12px}
+.v-jobs .official-sources>:is(.jobs-offline,.jobs-usage)>summary{font-size:14px;font-weight:700}
+.v-jobs .official-sources>:is(.jobs-offline,.jobs-usage):hover{background:#edf3f8}
+@media(max-width:700px){
+  .v-jobs #notice-history{padding:12px}
+  .v-jobs #notice-history tbody tr{border-bottom:1px solid var(--line)}
+  .v-jobs #notice-history tbody td{border-bottom:0}
+  .v-dashboard .metric-top{gap:4px}
 }
 """
