@@ -1574,7 +1574,7 @@ main{padding:16px 12px 30px}
 .v-signin .auth-page .auth-art{background:#173754}
 .v-signin .auth-page .auth-art .eyebrow{color:#c7ddf1}
 .v-signin .auth-card{align-self:stretch;display:flex;flex-direction:column;justify-content:center}
-.v-signin .auth-card input:focus{outline:2px solid #204d70;outline-offset:2px;border-color:#204d70}
+.v-signin .auth-card input:focus,.page-feedback .feedback-community-input input:focus{outline:2px solid #204d70;outline-offset:2px;border-color:#204d70}
 .public.v-signin .auth-card button[type=submit]{background:#204d70;color:white}
 .public.v-signin .auth-card button[type=submit]:hover{background:#173754}
 
@@ -1582,31 +1582,32 @@ main{padding:16px 12px 30px}
 .v-dashboard .metric{grid-template-columns:minmax(0,1fr);grid-template-rows:auto auto 1fr;gap:6px;text-align:left}
 .v-dashboard .metric-top{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:6px;align-items:center}
 .v-dashboard .metric :is(strong,small){grid-column:1;justify-self:start;text-align:left}
-.v-dashboard .donut-row .bar-row>b{white-space:nowrap;min-width:48px;text-align:right}
+.v-dashboard .donut-row .bar-row{grid-template-columns:70px minmax(0,1fr) 48px;justify-content:stretch}
+.v-dashboard .donut-row .bar-row>b{white-space:nowrap;text-align:right}
 .v-dashboard .donut-row .barlabel{white-space:nowrap}
 .v-dashboard .rank-name{display:flex;align-items:center;gap:8px;min-width:0}
 .v-dashboard .rank-no{display:grid;place-items:center;flex:0 0 24px;height:24px;border-radius:6px;background:#edf3f8;color:#204d70}
 .history-links{display:flex;flex-wrap:wrap;gap:10px;margin:12px 0 0}
 .history-links a:hover{background:#e7eff7;color:#173754}
-.v-jobs #notice-history{padding:16px;background:#fff;border:1px solid var(--line);border-radius:12px}
-.v-jobs #notice-history>.row{flex-wrap:wrap;gap:10px}
-.v-jobs #notice-history h2,.v-jobs #notice-history .job-filter{margin:0}
+:is(#notice-history,.dashboard-job-history){padding:16px;background:#fff;border:1px solid var(--line);border-radius:12px;min-width:0}
+:is(#notice-history,.dashboard-job-history)>.row{flex-wrap:wrap;gap:10px}
+:is(#notice-history,.dashboard-job-history) h2,.v-jobs #notice-history .job-filter{margin:0}
 .v-jobs .job-filter{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
 .v-jobs .job-filter :is(select,button){box-sizing:border-box;height:40px}
-.v-jobs #notice-history th{background:#edf3f8;color:#294660}
-.v-jobs #notice-history tbody :is(tr,td){background:#fff}
-.v-jobs #notice-history tbody tr:hover td{background:#f5f8fc}
-.v-jobs #notice-history td{border-bottom:1px solid var(--line)}
-.v-jobs #notice-history .job-package-digest{margin-top:4px;color:#52697e;font-size:12px}
-.v-jobs #notice-history .job-package-digest summary{padding:2px 0;cursor:pointer}
+:is(#notice-history,.dashboard-job-history) th{background:#edf3f8;color:#294660}
+:is(#notice-history,.dashboard-job-history) tbody :is(tr,td){background:#fff}
+:is(#notice-history,.dashboard-job-history) tbody tr:hover td{background:#f5f8fc}
+:is(#notice-history,.dashboard-job-history) td{border-bottom:1px solid var(--line)}
+:is(#notice-history,.dashboard-job-history) .job-package-digest{margin-top:4px;color:#52697e;font-size:12px}
+:is(#notice-history,.dashboard-job-history) .job-package-digest summary{padding:2px 0;cursor:pointer}
 .v-jobs .official-sources>:is(.jobs-offline,.jobs-usage){background:#f5f8fc;border:1px solid var(--line);
   border-radius:8px;margin:6px 0 0;padding:0 12px}
 .v-jobs .official-sources>:is(.jobs-offline,.jobs-usage)>summary{font-size:14px;font-weight:700}
 .v-jobs .official-sources>:is(.jobs-offline,.jobs-usage):hover{background:#edf3f8}
 @media(max-width:700px){
-  .v-jobs #notice-history{padding:12px}
-  .v-jobs #notice-history tbody tr{border-bottom:1px solid var(--line)}
-  .v-jobs #notice-history tbody td{border-bottom:0}
+  :is(#notice-history,.dashboard-job-history){padding:12px}
+  :is(#notice-history,.dashboard-job-history) tbody tr{border-bottom:1px solid var(--line)}
+  :is(#notice-history,.dashboard-job-history) tbody td{border-bottom:0}
   .v-dashboard .metric-top{gap:4px}
 }
 """

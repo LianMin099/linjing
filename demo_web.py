@@ -611,7 +611,7 @@ def dashboard(db, hidden, filters, inventory):
           '<p>优先分 = 查询次数 × 2 + 待核对设施数 + 待处理反馈 × 5。分数越高，越建议优先核实。</p><ol class="rank">%s</ol></section></div>'
         % (counts[0], bars, top))
     html += '<section class="surface"><div class="row"><h2>常用入口</h2>' + ('<span class="task-batch-note">%s %d 个任务排队或执行中</span>' % (icon('clock'), pending_jobs) if pending_jobs else '') + '</div><div class="quick-links">' + quick + '</div></section>'
-    return html + jobs_panel(db, hidden, filters, True)
+    return html + '<section class="dashboard-job-history">' + jobs_panel(db, hidden, filters, True) + '</section>'
 
 
 @lru_cache(maxsize=6)
