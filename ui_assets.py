@@ -257,6 +257,110 @@ if (typeof HTMLElement.prototype.showPopover === 'function') {
   });
 }
 const feedbackDraft = document.getElementById('feedback-draft');
+function setupFeedbackCommunitySearch(form, cards) {
+  const query = form.querySelector('#feedback-community-query');
+  const results = form.querySelector('#feedback-community-results');
+  const current = form.querySelector('#feedback-community-name');
+  const message = form.querySelector('#feedback-community-message');
+  const clear = form.querySelector('.feedback-community-clear');
+  const apply = form.querySelector('button[type="submit"]');
+  const field = form.elements.community;
+  const applied = field.value;
+  const nearbyResults = form.closest('#feedback-nearby').querySelector('#feedback-nearby-results');
+  const communities = JSON.parse(form.querySelector('script[type="application/json"]').textContent);
+  let selected = applied;
+  query.value = '';
+  query.readOnly = false;
+  clear.hidden = false;
+
+  const setSelection = (id, name) => {
+    selected = field.value = String(id);
+    current.textContent = name;
+    apply.disabled = !selected;
+    cards.forEach(card => { card.disabled = selected !== applied; });
+    nearbyResults.hidden = selected !== applied;
+  };
+  const showMessage = text => {
+    message.textContent = text;
+    message.hidden = !text;
+  };
+  const closeResults = () => {
+    results.replaceChildren();
+    results.hidden = true;
+  };
+  const renderMatches = () => {
+    closeResults();
+    const keyword = query.value.trim().toLowerCase();
+    if (!keyword) {
+      showMessage('输入小区名称，选择匹配项。');
+      return;
+    }
+    const matches = communities.filter(([, name]) => name.toLowerCase().includes(keyword));
+    if (!matches.length) {
+      showMessage('没有找到匹配的小区，请换个关键词。');
+      return;
+    }
+    showMessage('找到 ' + matches.length + ' 个小区，请选择。');
+    const items = matches.map(([id, name]) => {
+      const row = document.createElement('li');
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.textContent = name;
+      button.addEventListener('click', () => {
+        setSelection(id, name);
+        query.value = name;
+        closeResults();
+        showMessage(selected === applied ? '' : '点击“查看附近网点”更新第二步。');
+        query.focus();
+      });
+      row.append(button);
+      return row;
+    });
+    results.append(...items);
+    results.hidden = false;
+  };
+  const search = () => {
+    setSelection('', '未选择');
+    renderMatches();
+  };
+  query.addEventListener('input', search);
+  clear.addEventListener('click', () => {
+    query.value = '';
+    search();
+    query.focus();
+  });
+  form.addEventListener('submit', event => {
+    if (!selected || field.value !== selected) event.preventDefault();
+  });
+  query.addEventListener('keydown', event => {
+    if (event.isComposing) return;
+    if (event.key === 'ArrowDown' && !results.hidden) {
+      event.preventDefault();
+      results.querySelector('button').focus();
+    }
+    if (event.key === 'Escape' && !results.hidden) {
+      event.preventDefault();
+      closeResults();
+      showMessage('继续输入以查找小区。');
+    }
+  });
+  results.addEventListener('keydown', event => {
+    const row = event.target.closest('li');
+    if (!row) return;
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      closeResults();
+      showMessage('继续输入以查找小区。');
+      query.focus();
+    } else if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
+      event.preventDefault();
+      const next = event.key === 'ArrowUp' ? row.previousElementSibling : row.nextElementSibling;
+      if (next) next.querySelector('button').focus();
+      else if (event.key === 'ArrowUp') query.focus();
+    }
+  });
+  return query;
+}
 if (feedbackDraft) {
   const draft = JSON.parse(feedbackDraft.textContent);
   const tab = ['address','closure','missing'].includes(draft.tab) ? draft.tab : 'address';
@@ -266,22 +370,60 @@ if (feedbackDraft) {
     const field = form.elements.namedItem(key);
     if (field && draft[key]) field.value = draft[key];
   }
-  document.querySelectorAll('[data-place-select]').forEach(select => {
-    const preview = document.querySelector('[data-preview="' + select.dataset.placeSelect + '"]');
-    if (!preview) return;
-    function update() {
-      const option = select.selectedOptions[0];
-      preview.hidden = !option || !option.value;
-      if (preview.hidden) return;
-      preview.querySelector('[data-preview-name]').textContent = option.textContent;
-      preview.querySelector('[data-preview-address]').textContent = option.dataset.address;
-      const chip = preview.querySelector('.type-chip');
-      chip.className = 'type-chip ' + option.dataset.kind;
-      chip.textContent = option.dataset.kindLabel;
-    }
-    select.addEventListener('change', update);
-    update();
-  });
+  const picker = document.getElementById('feedback-nearby');
+  if (picker) {
+    const forms = Array.from(document.querySelectorAll('.feedback-target-form'));
+    const filters = picker.querySelector('.feedback-community-form');
+    const cards = Array.from(picker.querySelectorAll('[data-feedback-target]'));
+    const communitySearch = setupFeedbackCommunitySearch(filters, cards);
+    const activeTab = () => document.querySelector('input[name="fb-tab"]:checked').value;
+    const activeForm = () => forms.find(item => item.dataset.feedbackMode === activeTab());
+    const showPicker = () => {
+      for (const item of forms) {
+        item.hidden = true;
+        item.elements.place_id.value = '';
+        item.querySelector('[data-feedback-description]').replaceChildren();
+        item.querySelectorAll('input:not([type="hidden"]), textarea').forEach(field => {
+          field.value = '';
+          field.dispatchEvent(new Event('input'));
+        });
+      }
+      picker.hidden = false;
+    };
+    const syncMode = () => {
+      const closure = activeTab() === 'closure';
+      const mode = closure ? 'closure' : 'address';
+      filters.elements.feedback_tab.value = mode;
+      picker.querySelectorAll('a[href*="bank_page="]').forEach(link => {
+        const url = new URL(link.href);
+        url.searchParams.set('feedback_tab', mode);
+        link.href = url.pathname + url.search + url.hash;
+      });
+      cards.forEach(card => {
+        card.textContent = closure ? '选择这家网点报告停业' : '选择这家网点纠错';
+      });
+    };
+    syncMode();
+    picker.hidden = Boolean(activeForm() && !activeForm().hidden);
+    cards.forEach(card => card.addEventListener('click', () => {
+      const item = activeForm();
+      if (!item) return;
+      const description = card.parentElement.querySelector('.feedback-place-description');
+      item.elements.place_id.value = card.dataset.feedbackTarget;
+      item.querySelector('[data-feedback-description]').replaceChildren(description.cloneNode(true));
+      item.hidden = false;
+      picker.hidden = true;
+      item.querySelector('[data-feedback-selection]').focus();
+    }));
+    forms.forEach(item => item.querySelector('[data-feedback-reset]').addEventListener('click', () => {
+      showPicker();
+      communitySearch.focus();
+    }));
+    document.querySelectorAll('input[name="fb-tab"]').forEach(toggle => toggle.addEventListener('change', () => {
+      showPicker();
+      syncMode();
+    }));
+  }
   document.querySelectorAll('output[data-count]').forEach(counter => {
     const field = document.getElementById(counter.dataset.count);
     const update = () => { counter.value = field.value.length + ' / ' + field.maxLength; };
@@ -1295,6 +1437,39 @@ main{padding:16px 12px 30px}
 .public .page-feedback .fb-tabs,.v-homes .directory-labels{background:#e9f1ec;color:#355c4d}
 .public .page-feedback .fb-tabs label{color:#294e41}
 .public .page-feedback .selected-place-preview[hidden]{display:none}
+#feedback-nearby[hidden],.page-feedback .feedback-target-form[hidden],
+#fb-missing:checked~.fb-panels #feedback-nearby{display:none}
+.page-feedback .fb-panel:has(.feedback-target-form[hidden]) .fb-panel-head{display:none}
+#feedback-nearby{padding:17px 20px}
+#feedback-nearby h2{font-size:16px;margin:0 0 8px}
+#feedback-nearby-results>p{margin:6px 0 12px}
+.feedback-community-form{display:grid;gap:7px;margin:0 0 16px}
+.feedback-community-form p{margin:0;overflow-wrap:anywhere}
+.feedback-community-current{color:#205c4b}
+.feedback-community-form label{font-weight:600}
+.feedback-community-actions{display:flex;flex-wrap:wrap;gap:8px}
+.feedback-community-actions input{flex:1 1 160px;min-width:0}
+.feedback-community-actions input::-webkit-search-cancel-button{display:none}
+.feedback-community-actions button{min-height:40px}
+.feedback-community-actions .feedback-community-clear{
+  background:#f4f8f5;color:#205c4b;border:1px solid var(--line)}
+.feedback-community-form>button[type=submit]{justify-self:start}
+#feedback-community-results{list-style:none;margin:0;padding:4px;max-height:200px;overflow:auto;
+  border:1px solid var(--line);border-radius:8px;overscroll-behavior:contain}
+#feedback-community-results button{width:100%;justify-content:flex-start;min-height:40px;
+  background:white;color:#19382d;border:0;text-align:left;white-space:normal}
+#feedback-community-results button:is(:hover,:focus-visible){background:#e9f3ee;color:#134636}
+.feedback-community-form button:disabled,.feedback-nearby-list button:disabled{opacity:.55;cursor:not-allowed}
+.feedback-nearby-list{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;list-style:none;padding:0;margin:0 0 12px}
+.feedback-nearby-list li{display:grid;align-content:start;gap:8px;padding:12px;border:1px solid var(--line);border-radius:8px}
+.feedback-place-description p{margin:5px 0;overflow-wrap:anywhere}
+.feedback-place-description strong{overflow-wrap:anywhere}
+.feedback-nearby-list button{white-space:normal}
+@media(max-width:700px){
+  #feedback-nearby{padding:15px 12px}
+  .feedback-community-actions input{font-size:16px}
+  .feedback-nearby-list{grid-template-columns:1fr}
+}
 .page-feedback .fb-panel-head p{margin-bottom:8px}
 .page-feedback .fb-form .field-group{min-width:0}
 .public .auth-art .eyebrow{color:#b8e5cc}

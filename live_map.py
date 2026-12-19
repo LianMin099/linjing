@@ -48,18 +48,24 @@ def proxy_response(request_path, config):
         return body, content_type
 
 
+def reference_direction(center, point):
+    east = (point['longitude'] - center['longitude']) * math.cos(math.radians(center['latitude']))
+    north = point['latitude'] - center['latitude']
+    if not east and not north:
+        return '共用参考点'
+    sector = int((math.degrees(math.atan2(east, north)) + 382.5) // 45) % 8
+    return ('正北', '东北', '正东', '东南', '正南', '西南', '正西', '西北')[sector] + '方'
+
+
 def location_hint(center, point):
     """Display-only bearing between nearby WGS84 reference coordinates."""
     address = (point['address'] or '').strip()
     if address not in ('', '未知', '待核对', '未知（待核对）'):
         return address
-    east = (point['longitude'] - center['longitude']) * math.cos(math.radians(center['latitude']))
-    north = point['latitude'] - center['latitude']
-    if not east and not north:
-        return '共用参考点 · 地址待核实'
-    sector = int((math.degrees(math.atan2(east, north)) + 382.5) // 45) % 8
-    direction = ('正北', '东北', '正东', '东南', '正南', '西南', '正西', '西北')[sector]
-    return '所选小区' + direction + '方 · 地址待核实'
+    direction = reference_direction(center, point)
+    if direction == '共用参考点':
+        return direction + ' · 地址待核实'
+    return '所选小区' + direction + ' · 地址待核实'
 
 
 def map_widget(community, rows, radius, config, fallback, school=None, nearby_homes=(), *, home_limit_note=""):

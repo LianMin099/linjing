@@ -24,7 +24,7 @@ import webbrowser
 
 from map_config import load_config
 from natural_home_search import RADII as QUERY_RADII, MAX_QUESTION, validate_conditions, check_model_conditions, nearby_query, parse_deepseek, parse_local
-from live_map import map_widget, proxy_response, location_hint
+from live_map import map_widget, proxy_response, location_hint, reference_direction
 from import_places import has_longgang_handoff, source_link
 from ui_assets import icon, shell, PUBLIC, ADMIN, ADMIN_HINTS
 from datetime import datetime, timedelta, timezone
@@ -1129,41 +1129,123 @@ def facility_records(db, hidden, is_admin, filters=None, paged=True):
     return head + listing + nav
 
 
+def feedback_position(community, place, meters=None):
+    if meters is None:
+        meters = distance_m((community['longitude'], community['latitude']),
+                            (place['longitude'], place['latitude']))
+    direction = reference_direction(community, place)
+    if direction == '共用参考点':
+        return f'与{community["name"]}共用参考点'
+    qualifier = '' if meters < 1 else '约 '
+    return f'距{community["name"]}{qualifier}{distance_label(meters)} · {direction}（直线距离）'
+
+
+def feedback_place_description(community, place, alternate=''):
+    """Human-readable place identity for cards, confirmation and inline correction."""
+    meters = place.get('distance_m') if isinstance(place, dict) else None
+    position = feedback_position(community, place, meters)
+    address = (place['address'] or '').strip()
+    if address in ('', '未知', '待核对', '未知（待核对）', '地址待核实'):
+        address = '地址待核实'
+    return (f'<div class="feedback-place-description">{kind_chip(place["kind"])} '
+            f'<strong>{escape(place["name"])}</strong><p>{escape(position)}</p>'
+            + (f'<p>也可核对：{escape(alternate)}</p>' if alternate else '')
+            + f'<p><b>当前地址：</b>{escape(address)}</p></div>')
+
+
+def feedback_alternate_positions(community, communities, rows):
+    """Use another nearby reference when the primary card descriptions coincide."""
+    groups = {}
+    for place in rows:
+        groups.setdefault(feedback_place_description(community, place), []).append(place)
+    overlaps = [group for group in groups.values() if len(group) > 1]
+    if not overlaps:
+        return {}
+    center = (community['longitude'], community['latitude'])
+    references = sorted((c for c in communities if c['id'] != community['id']),
+                        key=lambda c: distance_m(center, (c['longitude'], c['latitude'])))
+    alternatives = {}
+    for group in overlaps:
+        for ref in references:
+            points = [feedback_position(ref, place) for place in group]
+            if len(set(points)) == len(group):
+                alternatives.update((place['id'], point) for place, point in zip(group, points))
+                break
+    return alternatives
+
+
+def feedback_nearby_picker(community, communities, rows, alternatives, tab, filters):
+    key = tab if tab in ('address', 'closure') else 'address'
+    searchable = json.dumps([(home['id'], home['name']) for home in communities], ensure_ascii=True).replace('<', '\\u003c')
+    offset, navigation = pager(dict(view='feedback', feedback_tab=key, bank_page=filters.get('bank_page', '1')),
+                               3000, community['id'], 'bank_page', len(rows), 10, 'feedback-nearby')
+    cards = ''.join(
+        f'<li>{feedback_place_description(community, place, alternatives.get(place["id"], ""))}'
+        f'<button type="button" data-feedback-target="{place["id"]}">'
+        '选择这家网点纠错</button></li>'
+        for place in rows[offset:offset + 10])
+    explore_url = escape(urlencode(dict(view='explore', community=community['id'], radius=3000, kind='all')))
+    nearby = ('<ul class="feedback-nearby-list">' + cards + '</ul>' + navigation if cards else
+              '<p class="empty">这个小区 3 公里内没有已收录网点。</p>')
+    return ('<section id="feedback-nearby" aria-labelledby="feedback-nearby-title">'
+            '<h2 id="feedback-nearby-title">第一步：先确定附近的小区</h2>'
+            '<form class="feedback-community-form" method="get" action="/">'
+            '<input type="hidden" name="view" value="feedback">'
+            f'<input type="hidden" name="feedback_tab" value="{key}">'
+            f'<input type="hidden" name="community" value="{community["id"]}">'
+            '<p class="feedback-community-current" aria-live="polite">'
+            f'当前小区：<strong id="feedback-community-name">{escape(community["name"])}</strong></p>'
+            '<label for="feedback-community-query">搜索小区名称</label>'
+            '<div class="feedback-community-actions">'
+            '<input id="feedback-community-query" type="search" placeholder="例如：黄阁、中海康城"'
+            ' autocomplete="off" aria-controls="feedback-community-results" readonly>'
+            '<button class="feedback-community-clear" type="button" hidden>清除</button></div>'
+            '<p id="feedback-community-message" aria-live="polite" hidden></p>'
+            '<ul id="feedback-community-results" aria-label="匹配的小区" hidden></ul>'
+            '<button type="submit">查看附近网点</button>'
+            f'<script type="application/json">{searchable}</script></form>'
+            '<div id="feedback-nearby-results">'
+            '<h2>第二步：选择具体网点</h2>'
+            f'<p>{escape(community["name"])} 3 公里内有 {len(rows)} 处已收录网点，按直线距离由近到远。</p>'
+            + nearby + f'<p>没有找到？可以切换小区，或<a href="/?{explore_url}">前往探索周边地图</a>。</p></div></section>')
+
+
+def feedback_selection(community, selected, alternate=''):
+    description = feedback_place_description(community, selected, alternate) if selected else ''
+    return ('<section class="selected-place-preview" data-feedback-selection tabindex="-1">'
+            '<h3>当前选择</h3><div data-feedback-description>' + description + '</div>'
+            '<button class="btn-secondary" type="button" data-feedback-reset>重新选择网点</button></section>')
+
+
 def feedback_hub(db, hidden, community, communities, radius, kind, filters, token=None):
     """Public correction & feedback page: pick a place, submit, see the result."""
-    places = db.execute("SELECT * FROM places WHERE kind IN ('bank', 'atm') ORDER BY name, id").fetchall()
-    options = ''
-    for place in places:
-        options += ('<option value="%s" data-kind="%s" data-kind-label="%s" data-address="%s">%s · %s</option>'
-                    % (place['id'], place['kind'], 'ATM' if place['kind'] == 'atm' else '银行网点',
-                       escape(place['address'], quote=True), escape(place['name']), 'ATM' if place['kind'] == 'atm' else '银行'))
     community_options = ''.join(
         '<option value="%s"%s>%s</option>' % (row['id'], ' selected' if row['id'] == community['id'] else '', escape(row['name']))
         for row in communities)
-    choose_place = '<option value="">请选择银行网点或 ATM</option>'
-    other_places = choose_place + options
     common_hidden = form_fields(token, radius, dict(view='feedback', kind=kind)) if token else hidden
-    hidden_for_form = hidden
-    pending_corr = db.execute("SELECT COUNT(*) FROM corrections WHERE status='pending'").fetchone()[0]
+    target_hidden = form_fields(token, radius, dict(view='feedback', kind=kind, community=community['id']))
     pending_fb = db.execute("SELECT COUNT(*) FROM facility_feedback WHERE status='pending'").fetchone()[0]
-    total_places = len(places)
-    def place_preview(tab):
-        return ('<div class="selected-place-preview" hidden data-preview="%s" aria-live="polite">'
-                '<div class="preview-top"><span class="preview-label">当前收录</span><span class="type-chip"></span></div>'
-                '<strong data-preview-name></strong><p class="preview-address"><b>当前地址</b>'
-                '<span data-preview-address></span></p></div>' % tab)
+    total_places = db.execute("SELECT COUNT(*) FROM places WHERE kind IN ('bank', 'atm')").fetchone()[0]
+    draft = filters.get('draft', {'tab': filters.get('feedback_tab', 'address')})
+    tab = draft.get('tab')
+    selected = None
+    if draft.get('place_id'):
+        selected = db.execute("SELECT * FROM places WHERE id=? AND kind IN ('bank', 'atm')",
+                              (draft['place_id'],)).fetchone()
+    nearby = nearby_banks(db, community['id'], 3000)
+    alternatives = feedback_alternate_positions(community, communities, nearby)
 
-    def correction_form(action_note=''):
-        opts = ''
-        for place in places:
-            label = place['name']
-            opts += '<option value="%s" data-kind="%s" data-kind-label="%s" data-address="%s">%s</option>' % (
-                place['id'], place['kind'], 'ATM' if place['kind'] == 'atm' else '银行网点', escape(place['address'], quote=True), escape(label))
-        return (
-            '<form class="fb-form" method="post" action="/correction">' + hidden_for_form
-            + '<div class="field-group"><label class="field-label" for="address-place">选择要纠错的地点<span class="req">*</span><span class="hint">先选网点，再填写正确地址</span></label>'
-            + '<select id="address-place" name="place_id" required data-place-select="address" aria-label="要纠错的地点">' + choose_place + opts + '</select></div>'
-            + place_preview('address')
+    def target_form(mode, action):
+        current = selected if mode == tab else None
+        visible = '' if current else ' hidden'
+        place_id = current['id'] if current else ''
+        return (f'<form class="fb-form feedback-target-form" data-feedback-mode="{mode}"'
+                f' method="post" action="{action}"{visible}>' + target_hidden
+                + f'<input type="hidden" name="place_id" value="{place_id}">'
+                + feedback_selection(community, current, alternatives.get(place_id, '')))
+
+    def correction_form():
+        return (target_form('address', '/correction')
             + '<div class="field-group"><label class="field-label" for="correction-address">建议的正确地址<span class="req">*</span><span class="hint">如门牌号、楼栋或入口位置</span></label>'
             + '<input id="correction-address" name="address" maxlength="100" required autocomplete="off" placeholder="例如：深圳市龙岗区……路 12 号 1 栋"></div>'
             + '<div class="field-group"><label class="field-label" for="correction-reason">纠错依据<span class="req">*</span><span class="hint">告诉我们你依据什么</span></label>'
@@ -1171,7 +1253,6 @@ def feedback_hub(db, hidden, community, communities, radius, kind, filters, toke
             + '<div class="form-meta"><small>' + icon('shield') + '请勿填写个人联系方式</small><output data-count="correction-reason" for="correction-reason">0 / 200</output></div>'
             + '<div class="fb-submit-row"><small>提交后进入待审核。审核通过前，查询页仍显示原地址。</small>'
             + '<button type="submit">提交地址纠错 ' + icon('arrow') + '</button></div></form>')
-    draft = filters.get('draft', {'tab':filters.get('feedback_tab', 'address')})
     draft_payload = json.dumps(draft, ensure_ascii=True).replace('<', '\\u003c')
     fix_script = '<script type="application/json" id="feedback-draft">' + draft_payload + '</script>'
     missing_form = (
@@ -1186,13 +1267,8 @@ def feedback_hub(db, hidden, community, communities, radius, kind, filters, toke
         + '<div class="fb-submit-row"><small>管理员核实后更新地图；重复线索不会重复受理。</small><button type="submit">提交网点线索 ' + icon('arrow') + '</button></div></form>')
 
     closure_form = (
-        '<form class="fb-form" method="post" action="/facility-feedback">' + common_hidden
+        target_form('closure', '/facility-feedback')
         + '<input type="hidden" name="feedback_kind" value="closure">'
-        + '<div class="field-group"><label class="field-label" for="closure-place">选择疑似停业的地点<span class="req">*</span></label>'
-        + '<select id="closure-place" name="place_id" required data-place-select="closure">' + other_places + '</select></div>'
-        + place_preview('closure')
-        + '<div class="field-group"><label class="field-label" for="closure-community">它通常服务哪个小区？<span class="req">*</span><span class="hint">用于通知管理员核实范围</span></label>'
-        + '<select id="closure-community" name="community" required>' + community_options + '</select></div>'
         + '<div class="field-group"><label class="field-label" for="closure-description">停业依据<span class="req">*</span><span class="hint">3–200 字</span></label>'
         + '<textarea id="closure-description" name="description" maxlength="200" required placeholder="例如：现场看到门面已更换、设备已撤走，以及观察或核实的日期"></textarea></div>'
         + '<div class="form-meta"><small>' + icon('shield') + '请勿填写个人联系方式</small><output data-count="closure-description" for="closure-description">0 / 200</output></div>'
@@ -1216,8 +1292,9 @@ def feedback_hub(db, hidden, community, communities, radius, kind, filters, toke
         + '<label for="fb-missing" class="fb-tab-label"><span class="icon">' + icon('chat') + '</span><span><strong>补充网点</strong><small>这里少收录了一家</small></span></label>'
         + '</div>'
         + '<div class="fb-panels">'
-        + '<section class="fb-panel" id="panel-address" role="tabpanel"><div class="fb-panel-head"><h2>纠正地址</h2><p>选好网点后，请先核对当前地址。</p></div>' + correction_form() + '</section>'
-        + '<section class="fb-panel" id="panel-closure" role="tabpanel"><div class="fb-panel-head"><h2>报告疑似停业</h2><p>选一个网点，告诉我们它为什么可能已经不在了。</p></div>' + closure_form + '</section>'
+        + feedback_nearby_picker(community, communities, nearby, alternatives, tab, filters)
+        + '<section class="fb-panel" id="panel-address" role="tabpanel"><div class="fb-panel-head"><h2>纠正地址</h2></div>' + correction_form() + '</section>'
+        + '<section class="fb-panel" id="panel-closure" role="tabpanel"><div class="fb-panel-head"><h2>报告疑似停业</h2></div>' + closure_form + '</section>'
         + '<section class="fb-panel" id="panel-missing" role="tabpanel"><div class="fb-panel-head"><h2>补充银行或 ATM</h2><p>告诉我们哪个小区附近有遗漏的网点，管理员会核实后再决定是否入库。</p></div>' + missing_form + '</section>'
         + '</div></div></div>'
         + '<div class="fb-side"><section class="steps-card"><h2>提交之后</h2><ol class="step-list">'
@@ -1308,6 +1385,7 @@ def explore_page(db, token, radius, is_admin, filters, map_config, communities, 
             '%(pending)s'
             '<details class="fix-box"><summary><span class="fix-ico">%(edit_icon)s</span><span class="fix-text"><strong>地址错了？提交纠错</strong><small>可直接在这里建议新地址，管理员审核</small></span></summary>'
             '<form method="post" action="/correction">%(hidden)s<input type="hidden" name="place_id" value="%(id)s">'
+            '<div class="selected-place-preview"><h3>当前选择</h3>%(correction_target)s</div>'
             '<label>建议地址<span class="req">*</span><input name="address" maxlength="100" required placeholder="写下正确的门牌或位置"></label>'
             '<label>纠错依据<span class="req">*</span><textarea name="reason" maxlength="200" required rows="2" placeholder="例如：官网公示、现场门牌或网点指引"></textarea></label>'
             '<button type="submit">提交地址纠错</button></form></details>'
@@ -1322,7 +1400,7 @@ def explore_page(db, token, radius, is_admin, filters, map_config, communities, 
                 version=row['version'], verification=escape(verification_state(row, check)),
                 service=place_detail_html(row, BANK_FIELDS), verification_evidence=verification_evidence(check),
                 sources=place_sources(references.get(place_id)), community_links=community_links(db, row, matches),
-                pending=notice_bits, hidden=hidden, edit_icon=icon('edit'), pin_icon=icon('pin'), info_icon=icon('info'),
+                pending=notice_bits, hidden=hidden, correction_target=feedback_place_description(community, row), edit_icon=icon('edit'), pin_icon=icon('pin'), info_icon=icon('info'),
                 chevron=icon('chevron')))
     empty_html = ''
     if not cards:
@@ -2391,7 +2469,8 @@ class DemoHandler(BaseHTTPRequestHandler):
                     raise ValueError('地址或纠错依据过长。')
                 place_id = 2
                 if self.server.pilot:
-                    raw_id = fields.get('place_id', [''])[0]
+                    place_ids = fields.get('place_id', [])
+                    raw_id = place_ids[0] if len(place_ids) == 1 else ''
                     if not raw_id.isascii() or not raw_id.isdigit() or len(raw_id) > 18:
                         raise ValueError('请选择有效的地点。')
                     place_id = int(raw_id)
