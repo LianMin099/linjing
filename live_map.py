@@ -175,7 +175,7 @@ def map_widget(community, rows, radius, config, fallback, school=None, nearby_ho
       ]);
       const positions = converted.slice(0, data.points.length);
       if (finished) return;
-      map = new AMap.Map('live-map', {center: positions[0], zoom: 14, viewMode: '2D',scrollWheel:false});
+      map = new AMap.Map('live-map', {center: positions[0], zoom: 14, viewMode: '2D',scrollWheel:true});
       const circle = new AMap.Circle({center:positions[0], radius:data.radius,
         strokeColor:'#286b56', strokeWeight:1, fillColor:'#286b56', fillOpacity:0.035});
       map.add(circle);
